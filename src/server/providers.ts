@@ -16,6 +16,8 @@ export interface VoiceProvider {
   speaksVerbatim: boolean;
   /** The model that speaks also calls the tools, instead of a second one behind it. */
   callsTools: boolean;
+  /** Takes a list of names, to spell them right when it hears them. */
+  takesVocabulary: boolean;
 }
 
 export const providers: Record<ProviderId, VoiceProvider> = {
@@ -27,6 +29,7 @@ export const providers: Record<ProviderId, VoiceProvider> = {
     defaultVoice: "marin",
     speaksVerbatim: false,
     callsTools: false,
+    takesVocabulary: false,
   },
   xai: {
     id: "xai",
@@ -36,6 +39,7 @@ export const providers: Record<ProviderId, VoiceProvider> = {
     defaultVoice: "eve",
     speaksVerbatim: true,
     callsTools: true,
+    takesVocabulary: true,
   },
   meta: {
     id: "meta",
@@ -45,6 +49,7 @@ export const providers: Record<ProviderId, VoiceProvider> = {
     defaultVoice: "jade",
     speaksVerbatim: false,
     callsTools: false,
+    takesVocabulary: false,
   },
 };
 

@@ -15,9 +15,11 @@ import type { Connect, VoiceProvider } from "./providers.ts";
 import type { Spent } from "./spending.ts";
 import { excerpt } from "./threads.ts";
 import { runTool, toolDefinitions, type ToolHost } from "./tools.ts";
+import { readVocabulary } from "./vocabulary.ts";
 
 const HISTORY_TURNS = 40;
 const HISTORY_AGE_MS = 12 * 60 * 60 * 1000;
+const VOCABULARY_MS = 1000;
 const UI_TIMEOUT_MS = 4000;
 const GOODBYE_TIMEOUT_MS = 8000;
 const STABLE_MS = 30_000;
@@ -223,12 +225,21 @@ export class Conversation {
 
   async #serve(): Promise<string | undefined> {
     const { provider, connect, memory, voice, instructions, backendInstructions, apiKey } = this.#options;
-    const history = await memory.history(HISTORY_TURNS, HISTORY_AGE_MS).catch((error) => {
-      this.#options.log.warn(`voice memory could not be read: ${String(error)}`);
-      return [];
-    });
+    const [history, vocabulary] = await Promise.all([
+      memory.history(HISTORY_TURNS, HISTORY_AGE_MS).catch((error) => {
+        this.#options.log.warn(`voice memory could not be read: ${String(error)}`);
+        return [];
+      }),
+      provider.takesVocabulary ? this.#vocabulary() : undefined,
+    ]);
     if (this.#ended) return undefined;
-    const context = { instructions, voice, tools: toolDefinitions, history };
+    const context = {
+      instructions,
+      voice,
+      tools: toolDefinitions,
+      history,
+      ...(vocabulary === undefined ? {} : { vocabulary }),
+    };
     this.#connectingAt = Date.now();
     const session = await connect(provider, context, apiKey, backendInstructions);
     if (this.#ended) {
@@ -247,6 +258,16 @@ export class Conversation {
     }
     if (!this.#ended) await this.#close(session);
     return failure;
+  }
+
+  /** Only helps to spell names, so the conversation starts without it when it is missing or slow. */
+  async #vocabulary(): Promise<string[] | undefined> {
+    const late = new Promise<undefined>((resolve) => setTimeout(resolve, VOCABULARY_MS));
+    const read = readVocabulary(this.#options.sdk).catch((error) => {
+      this.#options.log.warn(`names for the voice could not be read: ${String(error)}`);
+      return undefined;
+    });
+    return Promise.race([read, late]);
   }
 
   async #close(session: RealtimeSession | undefined): Promise<void> {
