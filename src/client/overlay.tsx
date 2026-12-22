@@ -1,0 +1,292 @@
+import {
+  experimental_useActiveComposer,
+  experimental_useCommandShortcut,
+  useBbContext,
+  useBbNavigate,
+} from "@get-bb/plugin-sdk/app";
+import {
+  type CSSProperties,
+  type PointerEvent as ReactPointerEvent,
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  useSyncExternalStore,
+} from "react";
+import { Button } from "@/components/ui/button";
+import { Icon } from "@/components/ui/icon";
+import { cn } from "@/lib/utils";
+import type { UiCommand } from "../shared/protocol.ts";
+import { type Line, VoiceClient, type VoiceState } from "./voice-client.ts";
+
+export const voice = new VoiceClient();
+export const TOGGLE_COMMAND = "talk";
+
+const POSITION_KEY = "bb-audio:position";
+const DRAG_THRESHOLD = 6;
+/** A gap this short between two sentences still counts as speaking. */
+const PAUSE_MS = 700;
+/** Clears the composer, which spans the bottom of the window on a phone. */
+const DEFAULT_POSITION = { right: 16, bottom: 208 };
+
+type Position = typeof DEFAULT_POSITION;
+
+function storedPosition(): Position {
+  try {
+    const value = JSON.parse(localStorage.getItem(POSITION_KEY) ?? "null") as Partial<Position> | null;
+    if (typeof value?.right === "number" && typeof value.bottom === "number") {
+      return { right: value.right, bottom: value.bottom };
+    }
+  } catch {
+    // Storage can be blocked or hold something else; the default place works.
+  }
+  return DEFAULT_POSITION;
+}
+
+/** Drag the control anywhere; a press that does not move stays a click. */
+function useDraggable() {
+  const [position, setPosition] = useState(storedPosition);
+  const latest = useRef(position);
+  const moved = useRef(false);
+  latest.current = position;
+
+  const onPointerDown = useCallback((event: ReactPointerEvent<HTMLElement>) => {
+    if (event.button !== 0) return;
+    const from = { x: event.clientX, y: event.clientY, ...latest.current };
+    moved.current = false;
+    const move = ({ clientX, clientY }: PointerEvent) => {
+      const dx = clientX - from.x;
+      const dy = clientY - from.y;
+      if (!moved.current && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
+      moved.current = true;
+      setPosition({ right: from.right - dx, bottom: from.bottom - dy });
+    };
+    const up = () => {
+      window.removeEventListener("pointermove", move);
+      window.removeEventListener("pointerup", up);
+      window.removeEventListener("pointercancel", up);
+      if (!moved.current) return;
+      try {
+        localStorage.setItem(POSITION_KEY, JSON.stringify(latest.current));
+      } catch {
+        // The place is kept until the page closes.
+      }
+    };
+    window.addEventListener("pointermove", move);
+    window.addEventListener("pointerup", up);
+    window.addEventListener("pointercancel", up);
+  }, []);
+
+  const onClickCapture = useCallback((event: { stopPropagation(): void; preventDefault(): void }) => {
+    if (!moved.current) return;
+    moved.current = false;
+    event.stopPropagation();
+    event.preventDefault();
+  }, []);
+
+  // Clamped in CSS, so a place saved on a wide window stays reachable on a phone.
+  const style: CSSProperties = {
+    right: `clamp(8px, ${position.right}px, calc(100vw - 60px))`,
+    bottom: `clamp(8px, ${position.bottom}px, calc(100dvh - 60px))`,
+  };
+  return { style, onPointerDown, onClickCapture };
+}
+
+/** Drives the `--level` custom property without rendering React 60 times a second. */
+function useLevel(active: boolean) {
+  const ref = useRef<HTMLSpanElement>(null);
+  const [speaking, setSpeaking] = useState(false);
+  useEffect(() => {
+    if (!active) return;
+    let frame = 0;
+    let shown = 0;
+    let lastSpoke = Number.NEGATIVE_INFINITY;
+    const draw = () => {
+      const level = voice.level();
+      shown = Math.max(level, shown * 0.88);
+      ref.current?.style.setProperty("--level", shown.toFixed(3));
+      const now = performance.now();
+      if (voice.speaking()) lastSpoke = now;
+      setSpeaking(now - lastSpoke < PAUSE_MS);
+      frame = requestAnimationFrame(draw);
+    };
+    frame = requestAnimationFrame(draw);
+    return () => cancelAnimationFrame(frame);
+  }, [active]);
+  return { ref, speaking: active && speaking };
+}
+
+/** Lets the conversation act in this window: show threads, open drafts, type. */
+function useVoiceUi(): void {
+  const navigate = useBbNavigate();
+  const composer = experimental_useActiveComposer();
+  const { threadId, projectId } = useBbContext();
+  const latest = useRef({ navigate, composer });
+  latest.current = { navigate, composer };
+
+  useEffect(() => voice.setView({ threadId, projectId }), [threadId, projectId]);
+  useEffect(() => {
+    voice.setUi({
+      run(command: UiCommand) {
+        const ui = latest.current;
+        switch (command.kind) {
+          case "thread":
+            ui.navigate.toThread(command.threadId);
+            return;
+          case "project":
+            ui.navigate.toProject(command.projectId);
+            return;
+          case "compose":
+            ui.navigate.toCompose({
+              initialPrompt: command.prompt,
+              experimental_replacePrompt: true,
+              focusPrompt: true,
+              ...(command.projectId === undefined ? {} : { projectId: command.projectId }),
+            });
+            return;
+          case "insert": {
+            if (ui.composer === null) throw new Error("No message box is open.");
+            const { text } = ui.composer;
+            const gap = text === "" || /\s$/.test(text) ? "" : " ";
+            ui.composer.insert(gap + command.text, { at: "end" });
+            return;
+          }
+        }
+      },
+    });
+    return () => voice.setUi(null);
+  }, []);
+}
+
+function statusText(state: VoiceState, speaking: boolean): string {
+  if (state.phase === "connecting") return "Connecting…";
+  if (state.phase === "reconnecting") return "Reconnecting…";
+  if (state.muted) return "Muted";
+  return speaking ? "Speaking" : "Listening";
+}
+
+function Caption({ line }: { line: Line }) {
+  if (line.role === "action") {
+    return (
+      <p className={cn("flex items-start gap-1.5 text-xs", line.ok ? "text-muted-foreground" : "text-destructive")}>
+        <Icon name={line.ok ? "Check" : "TriangleAlert"} className="mt-0.5 size-3 shrink-0" aria-hidden />
+        <span className="line-clamp-2 min-w-0">{line.text}</span>
+      </p>
+    );
+  }
+  return (
+    <p className={cn("line-clamp-3 text-sm", line.role === "user" ? "text-muted-foreground" : "text-foreground")}>
+      <span className="sr-only">{line.role === "user" ? "You: " : "bb: "}</span>
+      {line.text}
+    </p>
+  );
+}
+
+export function VoiceOverlay() {
+  useVoiceUi();
+  const state = useSyncExternalStore(voice.subscribe, voice.state);
+  const shortcut = experimental_useCommandShortcut(TOGGLE_COMMAND);
+  const navigate = useBbNavigate();
+  const { style, ...drag } = useDraggable();
+  const live = state.phase !== "idle";
+  const { ref, speaking } = useLevel(state.phase === "live");
+  const hint = shortcut === null ? "" : ` (${shortcut.label})`;
+
+  if (!live) {
+    return (
+      <div className="fixed z-40 flex items-end gap-2" style={style} {...drag}>
+        {state.notice !== null && (
+          <div
+            role="alert"
+            className="flex max-w-[min(18rem,calc(100vw-6rem))] flex-col gap-2 rounded-lg border border-border bg-background p-3 text-sm shadow-lg"
+          >
+            <span>{state.notice.text}</span>
+            <span className="flex gap-2">
+              {state.notice.settings && (
+                <Button
+                  size="sm"
+                  onClick={() => {
+                    voice.dismiss();
+                    navigate.experimental_toSettings();
+                  }}
+                >
+                  Open settings
+                </Button>
+              )}
+              <Button size="sm" variant="ghost" onClick={() => voice.dismiss()}>
+                Dismiss
+              </Button>
+            </span>
+          </div>
+        )}
+        <Button
+          variant="outline"
+          size="icon"
+          className="size-11 shrink-0 touch-none rounded-full bg-background shadow-lg"
+          aria-label={`Talk to bb${hint}`}
+          aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
+          onClick={() => voice.toggle()}
+        >
+          <Icon name="AudioLines" fallback="Mic" className="size-5" aria-hidden />
+        </Button>
+      </div>
+    );
+  }
+
+  const status = statusText(state, speaking);
+  return (
+    <section
+      aria-label="Voice conversation"
+      className="fixed z-40 flex w-[min(20rem,calc(100vw-1rem))] touch-none flex-col gap-2 rounded-2xl border border-border bg-background p-3 shadow-lg"
+      style={{ ...style, right: `min(${style.right}, calc(100vw - min(20rem, 100vw - 1rem) - 8px))` }}
+      {...drag}
+    >
+      {state.lines.length > 0 && (
+        <div aria-live="polite" className="flex max-h-48 flex-col justify-end gap-1.5 overflow-hidden">
+          {state.lines.slice(-3).map((line) => (
+            <Caption key={line.id} line={line} />
+          ))}
+        </div>
+      )}
+      <div className="flex items-center gap-2">
+        <Button
+          variant={state.muted ? "destructive" : "default"}
+          size="icon"
+          className="relative size-11 shrink-0 rounded-full"
+          aria-label={`${state.muted ? "Unmute" : "Mute"}${hint}`}
+          aria-pressed={state.muted}
+          aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
+          onClick={() => voice.toggle()}
+        >
+          <span
+            ref={ref}
+            aria-hidden
+            className="pointer-events-none absolute inset-0 rounded-full bg-primary/25 motion-reduce:hidden"
+            style={{ transform: "scale(calc(1 + var(--level, 0) * 0.6))" }}
+          />
+          <Icon name="Mic" className="relative size-5" aria-hidden />
+          {state.muted && (
+            <span aria-hidden className="pointer-events-none absolute h-6 w-0.5 -rotate-45 rounded-full bg-current" />
+          )}
+        </Button>
+        <span className="min-w-0 flex-1">
+          <span role="status" className="block text-sm font-medium">
+            {status}
+          </span>
+          {state.provider !== null && (
+            <span className="block truncate text-xs text-muted-foreground">{state.provider}</span>
+          )}
+        </span>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="size-11 shrink-0 rounded-full"
+          aria-label="Hang up"
+          onClick={() => voice.stop()}
+        >
+          <Icon name="X" className="size-5" aria-hidden />
+        </Button>
+      </div>
+    </section>
+  );
+}

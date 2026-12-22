@@ -1,0 +1,333 @@
+import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
+import { afterEach, expect, test, vi } from "vitest";
+import { createPlugin } from "../server.ts";
+import type { RunCli } from "../src/server/commands.ts";
+import type { ServerMessage } from "../src/shared/protocol.ts";
+import { fakeProvider } from "./fake-session.ts";
+
+const cleanups: Array<() => Promise<unknown>> = [];
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const clean of cleanups.splice(0)) await clean();
+});
+
+const threads = [
+  { id: "thr_pm", title: "Project Manager" },
+  { id: "thr_k1", title: "Kernel Coordinator" },
+  { id: "thr_k2", title: "Kernel Coordinator 2" },
+].map((thread) => ({ ...makeThreadResponse(thread), hasPendingInteraction: false }));
+
+async function setup(settings: Record<string, unknown> = {}) {
+  const provider = fakeProvider();
+  const done = vi.fn(async () => ({ ok: true }));
+  const decisions = vi.fn(async (): Promise<unknown> => Promise.reject(new Error("no such plugin")));
+  const { bb, harness } = createFakePluginHost({
+    pluginId: "audio",
+    settings: { openaiApiKey: "sk-secret", xaiApiKey: "xai-secret", ...settings },
+    sdk: {
+      threads: {
+        list: async ({ archived }: { archived?: boolean }) => (archived ? [] : threads),
+        get: async ({ threadId }: { threadId: string }) => threads.find(({ id }) => id === threadId),
+        output: async () => ({ output: "All green." }),
+        send: done,
+        archive: done,
+      },
+      projects: { list: async () => [{ id: "proj_docs", name: "Docs Site" }] },
+      plugins: { callRpc: decisions },
+    } as never,
+  });
+  const cli = vi.fn<RunCli>(async () => ({ output: "ok", code: 0 }));
+  createPlugin(provider.connect, cli)(bb);
+  cleanups.push(() => harness.lifecycle.dispose());
+
+  async function call(view = { threadId: null as string | null, projectId: null }) {
+    const before = provider.sessions.length;
+    const socket = await harness.behavior.experimental_openWebSocket("/voice");
+    const messages = () =>
+      socket.sent.filter((data) => typeof data === "string").map((data) => JSON.parse(data) as ServerMessage);
+    const audio = () => socket.sent.filter((data) => typeof data !== "string");
+    const tell = (message: unknown) => socket.receive(JSON.stringify(message));
+    await tell({ type: "start", view });
+    const next = async <T extends ServerMessage["type"]>(type: T, count = 1) => {
+      await vi.waitFor(() => expect(messages().filter((m) => m.type === type).length).toBeGreaterThanOrEqual(count));
+      return messages().filter((m) => m.type === type)[count - 1] as Extract<ServerMessage, { type: T }>;
+    };
+    const started = async (index = before) => {
+      await vi.waitFor(() => expect(provider.sessions[index]).toBeDefined());
+      const session = provider.sessions[index]!;
+      session.push({ type: "session_start", sessionId: "s" });
+      return session;
+    };
+    return { socket, messages, audio, tell, next, started };
+  }
+  return { harness, provider, done, decisions, cli, call };
+}
+
+const toolCall = (name: string, args: Record<string, unknown>, id = "c1") => ({
+  type: "tool_call" as const,
+  blocking: false,
+  call: { type: "toolCall" as const, id, name, arguments: args as never },
+});
+
+const answer = (session: { named(name: string): unknown[][] }, index = 0) =>
+  (session.named("respond")[index]?.[1] as { content: Array<{ text: string }> }).content[0]!.text;
+
+test("shows a thread by its spoken name, and the page confirms", async () => {
+  const { call } = await setup();
+  const page = await call();
+  const session = await page.started();
+  expect(session.apiKey).toBe("sk-secret");
+  expect(session.context.tools.map(({ name }) => name)).toContain("show_thread");
+  await page.next("ready");
+
+  session.push(toolCall("show_thread", { thread: "the project manager thread" }));
+  const ui = await page.next("ui");
+  expect(ui.command).toEqual({ kind: "thread", threadId: "thr_pm" });
+  expect(session.named("respond")).toHaveLength(0);
+  await page.tell({ type: "ui_result", id: ui.id, ok: true });
+  await vi.waitFor(() => expect(answer(session)).toContain("Project Manager"));
+  expect((await page.next("action")).label).toBe("Opened Project Manager");
+  expect(JSON.stringify(page.messages())).not.toContain("sk-secret");
+});
+
+test("asks instead of guessing when two titles fit, and archives only a clear match", async () => {
+  const { call, done } = await setup();
+  const page = await call({ threadId: "thr_k1", projectId: null });
+  const session = await page.started();
+  session.push(toolCall("archive_thread", { thread: "coordinator" }));
+  await vi.waitFor(() => expect(session.named("respond")).toHaveLength(1));
+  expect(answer(session)).toMatch(/More than one thread/);
+  session.push(toolCall("archive_thread", { thread: "nonexistent zebra" }, "c2"));
+  await vi.waitFor(() => expect(session.named("respond")).toHaveLength(2));
+  expect(done).not.toHaveBeenCalled();
+  session.push(toolCall("archive_thread", { thread: "current" }, "c3"));
+  await vi.waitFor(() => expect(done).toHaveBeenCalledWith({ threadId: "thr_k1" }));
+});
+
+test("sends a message, then announces when that thread finishes, once", async () => {
+  const { call, done, harness } = await setup();
+  const page = await call();
+  const session = await page.started();
+  session.push(toolCall("tell_thread", { thread: "project manager", message: "Run the tests." }));
+  await vi.waitFor(() => expect(done).toHaveBeenCalled());
+  expect(done.mock.calls[0]).toMatchObject([
+    { threadId: "thr_pm", mode: "auto", input: [{ type: "text", text: "Run the tests." }] },
+  ]);
+  const ui = await page.next("ui");
+  await page.tell({ type: "ui_result", id: ui.id, ok: true });
+  await vi.waitFor(() => expect(session.named("respond")).toHaveLength(1));
+  const idle = (id: string) =>
+    harness.behavior.emitThreadEvent("thread.idle", {
+      thread: threads.find((thread) => thread.id === id)!,
+      lastAssistantText: "42 tests pass.",
+    });
+  await idle("thr_k1");
+  await idle("thr_pm");
+  await idle("thr_pm");
+  expect(session.named("inject")).toHaveLength(1);
+  expect(session.named("inject")[0]).toEqual([expect.stringContaining("42 tests pass."), "when_idle"]);
+});
+
+test("holds news back while the user speaks, and lets Grok paraphrase it", async () => {
+  const { call, harness } = await setup({ provider: "xai" });
+  const page = await call({ threadId: "thr_pm", projectId: null });
+  const session = await page.started();
+  await page.next("ready");
+  session.push(toolCall("tell_thread", { thread: "current", message: "Go." }));
+  const ui = await page.next("ui");
+  await page.tell({ type: "ui_result", id: ui.id, ok: true });
+  await vi.waitFor(() => expect(session.named("respond")).toHaveLength(1));
+  vi.useFakeTimers();
+  session.push({ type: "input_transcript", itemId: "u1", text: "Um, please", final: false });
+  await vi.advanceTimersByTimeAsync(10);
+  await harness.behavior.emitThreadEvent("thread.idle", { thread: threads[0]!, lastAssistantText: "42 tests pass." });
+  await vi.advanceTimersByTimeAsync(2000);
+  session.push({ type: "input_transcript", itemId: "u1", text: "Um, please ask it to", final: false });
+  await vi.advanceTimersByTimeAsync(2000);
+  expect(session.named("sendText")).toHaveLength(0);
+  await vi.advanceTimersByTimeAsync(1500);
+  expect(session.named("sendText")).toEqual([[expect.stringContaining("42 tests pass.")]]);
+  expect(session.named("inject")).toHaveLength(0);
+});
+
+test("reads decision cards, and falls back to bb's own pending questions", async () => {
+  const { call, decisions } = await setup();
+  const page = await call({ threadId: "thr_k1", projectId: null });
+  const session = await page.started();
+  session.push(toolCall("list_decisions", {}));
+  await vi.waitFor(() => expect(session.named("respond")).toHaveLength(1));
+  expect(answer(session)).toBe("Nothing waits for the user.");
+
+  const item = { kind: "question", text: "Public or private?", options: ["Public", "Private"], recommended: "Public" };
+  decisions.mockImplementation(async () => ({
+    failed: [],
+    questions: [],
+    approvals: [],
+    cards: [
+      { threadId: "thr_pm", title: "Project Manager", summary: "The code needs a home.", items: [{ ...item, state: "open" }] },
+      { threadId: "thr_k1", title: "Kernel Coordinator", summary: "Done.", items: [{ ...item, state: "answered" }] },
+    ],
+  }));
+  session.push(toolCall("list_decisions", { thread: "project manager" }, "c2"));
+  await vi.waitFor(() => expect(session.named("respond")).toHaveLength(2));
+  expect(answer(session, 1)).toContain("Question: Public or private? Options: Public; Private. Recommended: Public.");
+  session.push(toolCall("list_decisions", { thread: "current" }, "c3"));
+  await vi.waitFor(() => expect(session.named("respond")).toHaveLength(3));
+  expect(answer(session, 2)).toMatch(/^Nothing in this thread/);
+});
+
+test("runs bb commands at once, on what is on screen", async () => {
+  const { call, cli } = await setup();
+  const page = await call({ threadId: "thr_k1", projectId: null });
+  const session = await page.started();
+  const run = async (command: string, count: number) => {
+    session.push(toolCall("bb_command", { command }, `c${count}`));
+    await vi.waitFor(() => expect(session.named("respond")).toHaveLength(count));
+    return answer(session, count - 1);
+  };
+  expect(await run('bb thread update current --title "Lars\'s notes"', 1)).toBe("Done.\nok");
+  expect(cli).toHaveBeenLastCalledWith(["thread", "update", "thr_k1", "--title", "Lars's notes"]);
+  expect((await page.next("action")).label).toBe("Ran bb thread update thr_k1 --title Lars's notes");
+
+  cli.mockResolvedValueOnce({ output: "error: unknown option", code: 1 });
+  expect(await run("thread pin --nope", 2)).toContain("exit code 1");
+  expect((await page.next("action", 2)).ok).toBe(false);
+
+  const before = cli.mock.calls.length;
+  expect(await run("automation list --project zebra", 3)).toMatch(/No project matches/);
+  expect(await run("plugin token audio", 4)).toMatch(/credential/);
+  expect(cli).toHaveBeenCalledTimes(before);
+});
+
+test("reports a slow command when it ends", async () => {
+  const { call, cli } = await setup();
+  const page = await call();
+  const session = await page.started();
+  await page.next("ready");
+  let finish: (result: Awaited<ReturnType<RunCli>>) => void = () => {};
+  cli.mockReturnValueOnce(new Promise((resolve) => (finish = resolve)));
+  vi.useFakeTimers();
+  session.push(toolCall("bb_command", { command: "updates apply" }));
+  await vi.advanceTimersByTimeAsync(16_000);
+  expect(answer(session)).toMatch(/still running/);
+  finish({ output: "2 updated", code: 0 });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(session.named("inject")).toEqual([[expect.stringContaining("2 updated"), "when_idle"]]);
+});
+
+test("relays audio both ways, drops silence, and paces bursts", async () => {
+  const { call } = await setup();
+  const page = await call();
+  const frame = new Uint8Array(1920).fill(1);
+  await page.socket.receive(frame);
+  const session = await page.started();
+  await page.next("ready");
+  expect(session.named("appendAudio")).toHaveLength(0);
+  for (let i = 0; i < 100; i += 1) await page.socket.receive(frame);
+  const sent = session.named("appendAudio").length;
+  expect(sent).toBeGreaterThan(20);
+  expect(sent).toBeLessThan(40);
+
+  const format = { encoding: "pcm16" as const, sampleRate: 24000, channels: 1 as const };
+  const chunk = (data: Uint8Array) => ({ type: "output_audio" as const, itemId: "a1", chunk: { data, format, timestamp: 0 } });
+  session.push(chunk(new Uint8Array(100)), chunk(frame), { type: "input_speech_start" });
+  await page.next("flush");
+  expect(page.audio()).toHaveLength(1);
+  expect((await page.next("item")).itemId).toBe("a1");
+  await page.tell({ type: "heard", itemId: "a1", heardMs: 12.4 });
+  expect(session.named("interrupt")).toHaveLength(0);
+});
+
+test("tells a provider that truncates on the client what was heard", async () => {
+  const { call } = await setup({ provider: "xai" });
+  const page = await call();
+  const session = await page.started();
+  await page.next("ready");
+  expect(session.apiKey).toBe("xai-secret");
+  expect(session.context.voice).toBe("eve");
+  await page.tell({ type: "heard", itemId: "a1", heardMs: 12.4 });
+  expect(session.named("interrupt")).toEqual([[{ itemId: "a1", heardMs: 12 }]]);
+});
+
+test("a second device takes over and continues from memory", async () => {
+  const { call, harness } = await setup();
+  const first = await call();
+  const one = await first.started();
+  one.push(
+    { type: "input_transcript", itemId: "u0", text: "Look at it,", final: false },
+    toolCall("look_at_screen", {}),
+    { type: "input_transcript", itemId: "u0", text: "Look at it, please.", final: true },
+    { type: "input_transcript", itemId: "u1", text: "My code", final: true },
+    { type: "input_transcript", itemId: "u1", text: "My code name is Falcon.", final: true },
+    { type: "output_transcript", itemId: "a1", text: "Got it.", final: true },
+  );
+  await first.next("transcript", 5);
+  const second = await call();
+  expect((await first.next("ended")).reason).toBe("replaced");
+  const two = await second.started();
+  expect(two.context.history!.map(({ content }) => (typeof content === "string" ? content : (content[0] as { text: string }).text))).toEqual([
+    "Look at it,",
+    "please.",
+    "My code name is Falcon.",
+    "Got it.",
+  ]);
+  await second.next("ready");
+  await harness.behavior.callRpc("forget", null);
+  await second.tell({ type: "stop" });
+  expect((await second.next("ended")).cost).toBe(0.01);
+  const third = await call();
+  expect((await third.started()).context.history).toEqual([]);
+});
+
+test("reconnects when the provider drops a running session", async () => {
+  const { call } = await setup();
+  const page = await call();
+  const one = await page.started(0);
+  await page.next("ready");
+  one.drop();
+  await page.next("reconnecting");
+  await vi.waitFor(async () => void (await page.started(1)), { timeout: 3000 });
+  await page.next("ready", 2);
+  expect(page.messages().some(({ type }) => type === "ended")).toBe(false);
+});
+
+test("explains a missing key and a refused one", async () => {
+  const missing = await setup({ provider: "meta" });
+  const page = await missing.call();
+  expect(await page.next("ended")).toMatchObject({ needsSettings: true, message: expect.stringContaining("Meta") });
+  expect(missing.provider.sessions).toHaveLength(0);
+
+  const { call, provider } = await setup();
+  const refused = await call();
+  await vi.waitFor(() => expect(provider.sessions).toHaveLength(1));
+  const refuse = (session: number) => {
+    provider.sessions[session]!.push({ type: "error", error: "Incorrect API key", fatal: true });
+    provider.sessions[session]!.drop();
+  };
+  refuse(0);
+  await vi.waitFor(() => expect(provider.sessions).toHaveLength(2), { timeout: 3000 });
+  refuse(1);
+  expect((await refused.next("ended")).message).toBe("Incorrect API key");
+  expect(provider.sessions).toHaveLength(2);
+});
+
+test("connects again when the first connection is dropped", async () => {
+  const { call, provider } = await setup();
+  const page = await call();
+  await vi.waitFor(() => expect(provider.sessions).toHaveLength(1));
+  provider.sessions[0]!.push({ type: "error", error: "socket error", fatal: true });
+  provider.sessions[0]!.drop();
+  await vi.waitFor(async () => void (await page.started(1)), { timeout: 3000 });
+  await page.next("ready");
+  expect(page.messages().some(({ type }) => type === "ended" || type === "reconnecting")).toBe(false);
+});
+
+test("hangs up after silence", async () => {
+  const { call } = await setup();
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval", "Date"] });
+  const page = await call();
+  await page.started();
+  await page.next("ready");
+  vi.advanceTimersByTime(5 * 60_000 + 15_000);
+  expect((await page.next("ended")).reason).toBe("idle");
+});

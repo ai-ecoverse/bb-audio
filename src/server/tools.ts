@@ -1,0 +1,394 @@
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import type { Tool } from "@earendil-works/pi-ai";
+import type { UiCommand, View } from "../shared/protocol.ts";
+import {
+  commandGroups,
+  printsCredential,
+  resolveNames,
+  type RunCli,
+  splitCommand,
+  summarize,
+} from "./commands.ts";
+import { decisionsFor, listDecisions } from "./decisions.ts";
+import { excerpt, findThread, listThreads, rankThreads, scoreTitle, type Thread, titleOf } from "./threads.ts";
+
+type Sdk = BbPluginApi["sdk"];
+
+export interface ToolHost {
+  sdk: Sdk;
+  view(): View;
+  runCli: RunCli;
+  /** Say something to the user later, once they are quiet. */
+  news(text: string): void;
+  /** Run a command in the page that is talking; rejects when it cannot. */
+  ui(command: UiCommand): Promise<void>;
+  /** Tell the user when this thread finishes. */
+  watch(threadId: string): void;
+  /** Hang up once the model has said goodbye. */
+  hangUp(): void;
+}
+
+export interface Outcome {
+  /** What the model reads. */
+  text: string;
+  /** What the user sees in the voice control, and memory keeps. */
+  label?: string;
+  ok: boolean;
+}
+
+interface VoiceTool {
+  description: string;
+  properties: Record<string, { type: string; description: string; enum?: string[] }>;
+  required: string[];
+  run(args: Record<string, string>, host: ToolHost): Promise<Outcome>;
+}
+
+const THREAD = {
+  type: "string",
+  description:
+    'The thread\'s title as the user said it, its id, or "current" for the thread on screen.',
+};
+
+const clip = (text: string, limit: number): string =>
+  text.length > limit ? `${text.slice(0, limit)}… (shortened)` : text;
+
+const statusOf = (thread: Thread): string => {
+  if (thread.archivedAt !== null) return "archived";
+  if (thread.hasPendingInteraction === true) return "waiting for the user";
+  return thread.runtime?.displayStatus ?? thread.status;
+};
+
+const describe = (thread: Thread): string =>
+  `"${titleOf(thread)}" (${thread.id}, ${statusOf(thread)})`;
+
+/** How many threads a list names to the model. */
+const LISTED = 8;
+
+/** After this the conversation goes on, and the result follows as news. */
+const PATIENCE_MS = 15_000;
+
+const failed = (text: string): Outcome => ({ text, ok: false });
+
+async function withThread(
+  args: Record<string, string>,
+  host: ToolHost,
+  work: (thread: Thread) => Promise<Outcome>,
+  options: { archived?: boolean; exact?: boolean } = {},
+): Promise<Outcome> {
+  const spoken = args.thread ?? "";
+  const lookup = await findThread(host.sdk, spoken, host.view().threadId, options.archived);
+  if ("candidates" in lookup) {
+    if (lookup.candidates.length === 0) return failed(`No thread matches "${spoken}".`);
+    return failed(
+      `More than one thread could be "${spoken}": ${lookup.candidates.map(describe).join("; ")}. Ask the user which one, then call again with its id.`,
+    );
+  }
+  if (options.exact === true && !lookup.exact) {
+    return failed(
+      `The closest thread is ${describe(lookup.found)}, but the name differs. Ask the user to confirm, then call again with its id.`,
+    );
+  }
+  return work(lookup.found);
+}
+
+export const voiceTools: Record<string, VoiceTool> = {
+  show_thread: {
+    description: "Open a thread on the user's screen.",
+    properties: { thread: THREAD },
+    required: ["thread"],
+    run: (args, host) =>
+      withThread(args, host, async (thread) => {
+        await host.ui({ kind: "thread", threadId: thread.id });
+        return { text: `Now showing ${describe(thread)}.`, label: `Opened ${titleOf(thread)}`, ok: true };
+      }),
+  },
+  find_threads: {
+    description:
+      "List threads, best match first, or the most recently active ones without a query. Use it to answer which threads exist, are running, or need the user.",
+    properties: {
+      query: { type: "string", description: "Words from the title. Leave out to list recent threads." },
+      status: {
+        type: "string",
+        enum: ["any", "running", "waiting", "archived"],
+        description: "Only threads in this state: running, or waiting for the user.",
+      },
+    },
+    required: [],
+    async run(args, host) {
+      const archived = args.status === "archived";
+      const query = args.query?.trim() ?? "";
+      let threads: Thread[];
+      if (query === "") {
+        threads = await listThreads(host.sdk, archived);
+        threads.sort((a, b) => b.updatedAt - a.updatedAt);
+      } else {
+        threads = (await rankThreads(host.sdk, query, archived)).map(({ thread }) => thread);
+      }
+      if (args.status === "running") threads = threads.filter((thread) => thread.status === "active");
+      if (args.status === "waiting") threads = threads.filter((thread) => thread.hasPendingInteraction === true);
+      if (threads.length === 0) return { text: "No threads match.", ok: true };
+      const shown = threads.slice(0, LISTED).map(describe).join("\n");
+      const count = threads.length === 1 ? "1 thread" : `${threads.length} threads`;
+      const which = threads.length > LISTED ? `, the first ${LISTED} are` : "";
+      return { text: `${count}${which}:\n${shown}`, ok: true };
+    },
+  },
+  read_thread: {
+    description: "Read a thread's state and its agent's latest reply, to summarize for the user.",
+    properties: { thread: THREAD },
+    required: ["thread"],
+    run: (args, host) =>
+      withThread(args, host, async (thread) => {
+        const { output } = await host.sdk.threads.output({ threadId: thread.id });
+        const reply = output === null ? "It has not replied yet." : `Latest reply:\n${excerpt(output, 6000)}`;
+        return { text: `${describe(thread)}\n${reply}`, label: `Read ${titleOf(thread)}`, ok: true };
+      }),
+  },
+  list_decisions: {
+    description:
+      "List what is waiting for the user: decision cards, open questions, approvals and failed threads. Use it for one thread or, without one, for all.",
+    properties: { thread: { ...THREAD, description: `${THREAD.description} Leave out for all threads.` } },
+    required: [],
+    run(args, host) {
+      if (!args.thread?.trim()) {
+        return listDecisions(host.sdk).then((all) => ({ text: decisionsFor(all, null), ok: true }));
+      }
+      return withThread(args, host, async (thread) => ({
+        text: decisionsFor(await listDecisions(host.sdk), thread.id),
+        ok: true,
+      }));
+    },
+  },
+  tell_thread: {
+    description:
+      "Send a message to a thread's agent, as the user. The thread opens on screen, and you hear when it finishes.",
+    properties: {
+      thread: THREAD,
+      message: {
+        type: "string",
+        description:
+          "The message, written as the user would type it: complete, in their words, without filler.",
+      },
+    },
+    required: ["thread", "message"],
+    run: (args, host) =>
+      withThread(args, host, async (thread) => {
+        const message = args.message?.trim() ?? "";
+        if (message === "") return failed("The message is empty. Ask the user what to send.");
+        await host.sdk.threads.send({
+          threadId: thread.id,
+          mode: "auto",
+          input: [{ type: "text", text: message, mentions: [] }],
+        });
+        host.watch(thread.id);
+        await host.ui({ kind: "thread", threadId: thread.id }).catch(() => undefined);
+        return {
+          text: `Sent to ${describe(thread)}: ${message}`,
+          label: `Told ${titleOf(thread)}: ${clip(message, 140)}`,
+          ok: true,
+        };
+      }),
+  },
+  archive_thread: {
+    description: "Archive a thread. It can be brought back with unarchive_thread.",
+    properties: { thread: THREAD },
+    required: ["thread"],
+    run: (args, host) =>
+      withThread(
+        args,
+        host,
+        async (thread) => {
+          await host.sdk.threads.archive({ threadId: thread.id });
+          return { text: `Archived ${describe(thread)}.`, label: `Archived ${titleOf(thread)}`, ok: true };
+        },
+        { exact: true },
+      ),
+  },
+  unarchive_thread: {
+    description: "Bring a thread back from the archive and open it.",
+    properties: { thread: THREAD },
+    required: ["thread"],
+    run: (args, host) =>
+      withThread(
+        args,
+        host,
+        async (thread) => {
+          await host.sdk.threads.unarchive({ threadId: thread.id });
+          await host.ui({ kind: "thread", threadId: thread.id }).catch(() => undefined);
+          return { text: `Unarchived ${describe(thread)}.`, label: `Unarchived ${titleOf(thread)}`, ok: true };
+        },
+        { archived: true },
+      ),
+  },
+  stop_thread: {
+    description: "Interrupt the work a thread's agent is doing now.",
+    properties: { thread: THREAD },
+    required: ["thread"],
+    run: (args, host) =>
+      withThread(
+        args,
+        host,
+        async (thread) => {
+          await host.sdk.threads.stop({ threadId: thread.id });
+          return { text: `Stopped ${describe(thread)}.`, label: `Stopped ${titleOf(thread)}`, ok: true };
+        },
+        { exact: true },
+      ),
+  },
+  show_project: {
+    description: "Open a project on the user's screen.",
+    properties: { project: { type: "string", description: "The project's name." } },
+    required: ["project"],
+    async run(args, host) {
+      const spoken = args.project ?? "";
+      const project = await matchProject(host.sdk, spoken);
+      if (project === undefined) return failed(`No project matches "${spoken}".`);
+      await host.ui({ kind: "project", projectId: project.id });
+      return { text: `Now showing the project ${project.name}.`, label: `Opened ${project.name}`, ok: true };
+    },
+  },
+  draft_new_thread: {
+    description:
+      "Open the new-thread screen with a prompt filled in. The user reviews it and presses send.",
+    properties: {
+      prompt: { type: "string", description: "The task for the new thread, written out in full." },
+      project: { type: "string", description: "The project's name, when the user named one." },
+    },
+    required: ["prompt"],
+    async run(args, host) {
+      const project = args.project ? await matchProject(host.sdk, args.project) : undefined;
+      if (args.project && project === undefined) return failed(`No project matches "${args.project}".`);
+      await host.ui({ kind: "compose", prompt: args.prompt ?? "", projectId: project?.id });
+      return {
+        text: "The draft is on screen. The user has to send it.",
+        label: "Drafted a new thread",
+        ok: true,
+      };
+    },
+  },
+  dictate: {
+    description:
+      "Type text into the message box on the user's screen without sending it. Use it when the user dictates, or says to write or type something.",
+    properties: {
+      text: { type: "string", description: "The dictated text, punctuated, in the user's own words." },
+    },
+    required: ["text"],
+    async run(args, host) {
+      await host.ui({ kind: "insert", text: args.text ?? "" });
+      return { text: "Typed. The user has to send it.", label: "Typed your dictation", ok: true };
+    },
+  },
+  look_at_screen: {
+    description: "Find out which thread or project the user is looking at.",
+    properties: {},
+    required: [],
+    async run(_args, host) {
+      const { threadId, projectId } = host.view();
+      if (threadId !== null) {
+        return { text: `The thread ${describe(await host.sdk.threads.get({ threadId }))}.`, ok: true };
+      }
+      if (projectId !== null) {
+        return { text: `The project ${(await host.sdk.projects.get({ projectId })).name}.`, ok: true };
+      }
+      return { text: "Neither a thread nor a project.", ok: true };
+    },
+  },
+  bb_help: {
+    description:
+      "Look up bb's command line, which can do everything bb can. Without a command it lists all groups; with one, such as \"thread\" or \"thread update\", its subcommands and options.",
+    properties: {
+      command: { type: "string", description: 'The group or command, such as "automation" or "thread pin".' },
+    },
+    required: [],
+    async run(args, host) {
+      const words = splitCommand(args.command ?? "").filter((word) => !word.startsWith("-"));
+      if (words.length === 0) return { text: await commandGroups(host.runCli), ok: true };
+      const { output, code } = await host.runCli([...words, "--help"]);
+      return { text: excerpt(output, 9000), ok: code === 0 };
+    },
+  },
+  bb_command: {
+    description:
+      "Run a bb command, for anything no other tool does: pin or rename threads, automations, projects, machines, providers, terminals, plugins, settings, usage, updates and more. It runs at once. Automations are listed one project at a time, so say which project the answer covers. Look the syntax up with bb_help first, except for these: thread pin current; thread unpin current; thread unread current; thread update current --title \"New title\"; thread spawn --project current --prompt \"Task\"; automation list --project current; settings usage; updates status; machine list; status.",
+    properties: {
+      command: {
+        type: "string",
+        description:
+          'The command line without "bb", such as: thread update current --title "Release notes". Put text in double quotes. "current" stands for the thread on screen. After --project, "current" is the project on screen, and a project\'s name works too. Other threads need their id, which find_threads gives. There is no shell, so no pipes.',
+      },
+    },
+    required: ["command"],
+    async run(args, host) {
+      const { threadId, projectId } = host.view();
+      const words = await resolveNames(splitCommand(args.command ?? ""), {
+        threadId,
+        projectId:
+          projectId ?? (threadId === null ? null : (await host.sdk.threads.get({ threadId })).projectId),
+        findProject: async (name) => (await matchProject(host.sdk, name))?.id,
+      });
+      if (words.length === 0) return failed("The command is empty.");
+      if (printsCredential(words)) {
+        return failed("That prints a credential, which must not be read aloud. The user can run it in a terminal.");
+      }
+      const name = clip(`bb ${words.join(" ")}`, 140);
+      const running = host.runCli(words);
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const late = new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), PATIENCE_MS);
+      });
+      const result = await Promise.race([running, late]).finally(() => clearTimeout(timer));
+      if (result === undefined) {
+        running.then(
+          (done) => host.news(`The command "${name}" has ended. ${summarize(done)}`),
+          (error) => host.news(`The command "${name}" failed: ${String(error)}`),
+        );
+        return { text: "It is still running. You will hear when it ends.", label: `Started ${name}`, ok: true };
+      }
+      const ok = result.code === 0;
+      return { text: summarize(result), label: ok ? `Ran ${name}` : `Failed: ${name}`, ok };
+    },
+  },
+  end_conversation: {
+    description: "Hang up. Use it when the user says goodbye or asks to stop talking.",
+    properties: {},
+    required: [],
+    async run(_args, host) {
+      host.hangUp();
+      return { text: "Say a short goodbye; the call ends after it.", ok: true };
+    },
+  },
+};
+
+async function matchProject(sdk: Sdk, spoken: string) {
+  const ranked = (await sdk.projects.list())
+    .map((project) => ({ project, score: scoreTitle(spoken, project.name) }))
+    .sort((a, b) => b.score - a.score);
+  const best = ranked[0];
+  return best !== undefined && best.score >= 0.6 ? best.project : undefined;
+}
+
+export const toolDefinitions: Tool[] = Object.entries(voiceTools).map(
+  ([name, { description, properties, required }]) =>
+    ({
+      name,
+      description,
+      parameters: { type: "object", properties, required, additionalProperties: false },
+    }) as unknown as Tool,
+);
+
+export async function runTool(
+  name: string,
+  args: Record<string, unknown>,
+  host: ToolHost,
+): Promise<Outcome> {
+  const tool = Object.hasOwn(voiceTools, name) ? voiceTools[name] : undefined;
+  if (tool === undefined) return failed(`There is no tool named ${name}.`);
+  const texts: Record<string, string> = {};
+  for (const [key, value] of Object.entries(args)) if (typeof value === "string") texts[key] = value;
+  try {
+    return await tool.run(texts, host);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : String(error);
+    return { text: `That failed: ${reason}`, label: `${name.replaceAll("_", " ")} failed: ${reason}`, ok: false };
+  }
+}

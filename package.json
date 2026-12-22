@@ -1,0 +1,66 @@
+{
+  "name": "@ai-ecoverse/bb-plugin-audio",
+  "version": "0.1.0",
+  "description": "Talk to bb: a full-duplex voice assistant that shows, messages and archives threads while you speak.",
+  "license": "MIT",
+  "homepage": "https://github.com/ai-ecoverse/bb-audio#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/ai-ecoverse/bb-audio.git"
+  },
+  "keywords": [
+    "bb-plugin",
+    "voice",
+    "speech",
+    "realtime",
+    "audio"
+  ],
+  "type": "module",
+  "engines": {
+    "bb": ">=0.52",
+    "bbPluginSdk": ">=0.6.255"
+  },
+  "bb": {
+    "name": "Audio",
+    "description": "Talk to bb. A full-duplex voice assistant that shows, messages and archives threads while you speak.",
+    "branding": {
+      "icon": "./assets/icon.svg"
+    },
+    "server": "./server.ts",
+    "app": "./app.tsx",
+    "skills": [
+      "skills"
+    ]
+  },
+  "scripts": {
+    "typecheck": "tsc --noEmit",
+    "test": "vitest run",
+    "build": "bb plugin build ."
+  },
+  "dependencies": {
+    "@ai-ecoverse/pi-audio": "1.28.0",
+    "@earendil-works/chord": "1.10.0",
+    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-durable": "1.10.0",
+    "@radix-ui/react-slot": "^1.5.1",
+    "class-variance-authority": "^0.7.1",
+    "clsx": "^2.1.1",
+    "tailwind-merge": "^3.7.3",
+    "zod": "^4.6.5"
+  },
+  "devDependencies": {
+    "@get-bb/plugin-sdk": "0.6.255",
+    "@testing-library/react": "^16.0.0",
+    "@types/node": "^22.0.0",
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "better-sqlite3": "^13.0.3",
+    "cron-parser": "5.11.0",
+    "hono": "4.13.28",
+    "jsdom": "^26.0.0",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "typescript": "^5.7.0",
+    "vitest": "^3.0.0"
+  }
+}

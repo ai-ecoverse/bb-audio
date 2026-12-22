@@ -1,0 +1,58 @@
+import { z } from "zod";
+
+export const viewSchema = z.object({
+  threadId: z.string().nullable(),
+  projectId: z.string().nullable(),
+});
+export type View = z.infer<typeof viewSchema>;
+
+export const clientMessageSchema = z.discriminatedUnion("type", [
+  z.object({ type: z.literal("start"), view: viewSchema }),
+  z.object({ type: z.literal("view"), view: viewSchema }),
+  z.object({
+    type: z.literal("heard"),
+    itemId: z.string(),
+    heardMs: z.number().nonnegative(),
+  }),
+  z.object({
+    type: z.literal("ui_result"),
+    id: z.string(),
+    ok: z.boolean(),
+    detail: z.string().max(500).optional(),
+  }),
+  z.object({ type: z.literal("stop") }),
+]);
+export type ClientMessage = z.infer<typeof clientMessageSchema>;
+
+/** What the server asks the page that is talking to do. */
+export type UiCommand =
+  | { kind: "thread"; threadId: string }
+  | { kind: "project"; projectId: string }
+  | { kind: "compose"; prompt: string; projectId?: string }
+  | { kind: "insert"; text: string };
+
+export type EndReason = "user" | "idle" | "replaced" | "error" | "reload";
+
+export type ServerMessage =
+  | { type: "ready"; provider: string; model: string; voice: string }
+  | { type: "reconnecting" }
+  /** The binary messages that follow belong to this item. */
+  | { type: "item"; itemId: string }
+  | { type: "flush" }
+  | {
+      type: "transcript";
+      role: "user" | "agent";
+      itemId: string;
+      text: string;
+      final: boolean;
+    }
+  | { type: "action"; label: string; ok: boolean }
+  | { type: "ui"; id: string; command: UiCommand }
+  | {
+      type: "ended";
+      reason: EndReason;
+      message?: string;
+      /** The user has to change a setting before trying again. */
+      needsSettings?: boolean;
+      cost: number;
+    };

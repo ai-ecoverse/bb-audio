@@ -1,0 +1,31 @@
+---
+name: voice-control
+description: Set up or troubleshoot talking to bb with the Audio plugin, including providers, API keys, voices, the talk and mute shortcut, and microphone access.
+---
+
+# Audio plugin
+
+The Audio plugin adds a microphone button to bb. Pressing it, or Option+V (Alt+V elsewhere), starts a full-duplex voice conversation; pressing it again mutes or unmutes. The X hangs up. Shortcuts can be changed in bb's keyboard settings.
+
+By voice the user can show, find, read, message, stop, archive and unarchive threads, open projects, draft new threads, and dictate into the open message box. The user's page follows along.
+
+For everything else the voice runs `bb` commands, without asking for confirmation. It refuses those that print a credential: `bb access pair`, `bb plugin token` and `bb connect machine-code`. `bb plugin logs audio` shows which tool ran and for how long, but not its arguments.
+
+## Settings
+
+Change them in Settings → Installed plugins → Audio, or with `bb plugin config audio set <key> <value>`:
+
+- `provider`: `openai` (GPT-Live), `xai` (Grok Voice) or `meta` (Muse Realtime Voice)
+- `openaiVoice`, `xaiVoice`, `metaVoice`: the voice for each provider
+- `instructions`: extra guidance for the voice, up to 4000 characters
+- `idleMinutes`: hang up after this much silence, 1 to 60; providers charge while a conversation is open
+
+`openaiApiKey`, `xaiApiKey` and `metaApiKey` are secrets. Ask the user to enter them in the settings page. Do not put a key on a command line or ask for it in chat.
+
+## Constraints
+
+- Browsers allow a microphone only over https or on localhost. bb connect uses https.
+- One conversation runs per bb. Starting one elsewhere moves it there, with its history.
+- Transcripts from the last twelve hours seed the next conversation. "Forget past conversations" on the settings page deletes them all.
+
+`bb plugin logs audio` shows provider errors.
