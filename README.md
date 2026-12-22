@@ -1,8 +1,10 @@
 # bb-audio
 
-Talk to [bb](https://getbb.app). bb-audio adds a full-duplex voice conversation to every bb window: you speak, it answers, and either side can interrupt. The window follows what you ask for.
+Talk to [bb](https://getbb.app) the way you would talk to a colleague. bb-audio adds a full-duplex voice conversation to every bb window: you speak, it answers, and either side can interrupt. Ask for a thread and the window goes there. Dictate and the words land in the message box. It works wherever you can open your bb over HTTPS, including your phone through bb connect.
 
-- "Show me the thread Project Manager."
+![Asking for a thread by voice: the window opens it while the voice answers](docs/screenshots/hero.png)
+
+- "Show me the thread about the flaky checkout test."
 - "Tell this thread to rebase and run the tests."
 - "Archive it."
 - "Dictate: please summarize the open issues."
@@ -11,35 +13,78 @@ Talk to [bb](https://getbb.app). bb-audio adds a full-duplex voice conversation 
 
 When a thread you messaged by voice finishes, the voice tells you what it wrote, in a sentence or two. Decision cards are read from the Decisions plugin when it is installed; otherwise the voice knows only which threads wait for an answer.
 
-## Use
+## Install
 
-Press the microphone button, or <kbd>⌥</kbd><kbd>V</kbd> (<kbd>Alt</kbd><kbd>V</kbd>), to start talking. Press it again to mute and unmute. The cross hangs up. Drag the button to move it. Change the shortcut in **Settings → Keyboard**.
+```sh
+bb plugin install git:https://github.com/ai-ecoverse/bb-audio.git@^0.1.0
+```
 
-It works on any device that can open your bb over HTTPS, including a phone through bb connect. One conversation runs at a time, and starting one on a second device takes it over.
+or from a checkout: `npm install && bb plugin install .`
 
-## What it can do
+Then open **Settings → Audio**, choose a provider and add its API key (see [Set up](#set-up)).
 
-The voice has its own tools for threads, projects, dictation and decisions. For everything else it uses the `bb` command line, including the commands that plugins add: it looks a command up, then runs it.
+## Talk, mute, hang up
 
-Commands run as soon as you ask, without a confirmation, and with the same access you have in a terminal. That includes deleting threads and running programs, so a misheard request can do damage. The control shows each command it ran. Commands that print a sign-in code or token are refused, because their output would go to the voice provider.
+Press the microphone button, or <kbd>⌥</kbd><kbd>V</kbd> (<kbd>Alt</kbd><kbd>V</kbd>), to start talking. Press it again to mute and unmute. The cross hangs up. Drag the control anywhere; it remembers the place. Change the shortcut in **Settings → Keyboard**.
+
+While a call is open, the control shows the last few lines of the conversation, the provider, how long the call has lasted and what it has cost so far.
+
+| | Dark | Light |
+| --- | --- | --- |
+| Idle | ![Idle](docs/screenshots/control-idle-dark.png) | ![Idle](docs/screenshots/control-idle-light.png) |
+| Listening | ![Listening](docs/screenshots/control-listening-dark.png) | ![Listening](docs/screenshots/control-listening-light.png) |
+| Speaking | ![Speaking](docs/screenshots/control-speaking-dark.png) | ![Speaking](docs/screenshots/control-speaking-light.png) |
+| Muted | ![Muted](docs/screenshots/control-muted-dark.png) | ![Muted](docs/screenshots/control-muted-light.png) |
+
+## The window follows you
+
+Ask for a thread or a project by the name you would use, and the window opens it. The voice finds threads by their spoken title, prefers the ones you used recently when two titles fit about equally well, and asks which one you mean when it cannot tell. Before it archives or stops a thread whose name differs from what you said, it asks you to confirm. "This thread" and "it" mean the one on screen.
+
+Ask it to start something new and it opens the new-thread screen with the prompt filled in; you review it and press send.
+
+## Dictation
+
+Say "dictate" or "write" and the words go into the open message box, punctuated and without being sent.
+
+![Dictated text in the message box, waiting to be sent](docs/screenshots/dictation.png)
+
+## It runs bb for you
+
+The voice has its own tools for threads, projects, dictation and decisions. For everything else it uses the `bb` command line, including the commands that plugins add: it looks a command up, then runs it. The control lists each command it ran, and a failed one in red. A command that takes longer than fifteen seconds keeps running, and you hear when it ends.
+
+![The control listing the bb commands it ran to pin and rename a thread](docs/screenshots/commands.png)
+
+Commands run as soon as you ask, without a confirmation, and with the same access you have in a terminal. That includes deleting threads and running programs, so a misheard request can do damage. Commands that print a sign-in code or token are refused, because their output would go to the voice provider.
+
+## On your phone
+
+It works on any device that can open your bb over HTTPS, including a phone through bb connect. On a phone the control sits above the message box, and the page asks to keep the screen on during a call, because a locked phone takes the microphone away. One conversation runs at a time; starting one on a second device takes it over, with its history.
+
+| Dark | Light |
+| --- | --- |
+| ![On a phone, dark](docs/screenshots/phone-dark.png) | ![On a phone, light](docs/screenshots/phone-light.png) |
 
 ## Set up
 
 Open **Settings → Audio**, choose a provider, and add its API key.
 
-| Provider | Model | Key |
-| --- | --- | --- |
-| OpenAI | GPT-Live | [platform.openai.com](https://platform.openai.com/api-keys) |
-| Grok | Grok Voice | [console.x.ai](https://console.x.ai) |
-| Meta | Muse Realtime Voice | [dev.meta.ai](https://dev.meta.ai) |
+| Provider | Model | List price | Key |
+| --- | --- | --- | --- |
+| OpenAI | GPT-Live | $0.05 a minute | [platform.openai.com](https://platform.openai.com/api-keys) |
+| Grok | Grok Voice | about $0.08 a minute | [console.x.ai](https://console.x.ai) |
+| Meta | Muse Realtime Voice | $0.02 a minute | [dev.meta.ai](https://dev.meta.ai) |
 
-Below the form, pick a voice for that provider and press **Listen** to hear it introduce itself. The first time costs about a cent or less; after that the sample is played from your bb server.
+Below the form, pick a voice for that provider and press **Listen** to hear it introduce itself. The first time costs about a cent or less; after that the sample is played from your bb server. **Extra instructions** are told to the voice at the start of every conversation, for example names it should know.
+
+| Dark | Light |
+| --- | --- |
+| ![Settings → Audio, dark](docs/screenshots/settings-dark.png) | ![Settings → Audio, light](docs/screenshots/settings-light.png) |
 
 ## What it costs
 
 Providers charge for as long as a conversation is open, even when it is muted, so it hangs up after five minutes of silence. You can change that in the settings.
 
-During a conversation, the control shows its length and cost so far. The cost is an estimate from the provider's list prices. When you hang up, the amount that pi-audio works out for the whole session is added to **Spending** in the settings, which shows today, this month and the total. Your provider's bill is what counts.
+During a conversation, the control shows its length and cost so far. The cost is an estimate from the provider's list prices. When you hang up, the amount that pi-audio works out for the whole session is added to **Spending** in the settings, which shows today, this month and the total, voice samples included. Your provider's bill is what counts.
 
 ## Privacy
 
@@ -47,7 +92,7 @@ Your bb server connects to the provider, so API keys never reach the browser. Wh
 
 ## How it works
 
-The page streams 24 kHz PCM to the plugin over a WebSocket. The plugin runs the realtime session with [pi-audio](https://github.com/ai-ecoverse/pi-audio), carries out the tool calls through bb's SDK, and sends navigation and dictation back to the page. [pi-durable](https://github.com/earendil-works/pi/tree/main/packages/durable) stores the conversation, so it survives restarts and moves between devices.
+The page streams 24 kHz PCM to the plugin over a WebSocket. The plugin runs the realtime session with [pi-audio](https://github.com/ai-ecoverse/pi-audio), carries out the tool calls through bb's SDK, and sends navigation and dictation back to the page. [pi-durable](https://github.com/earendil-works/pi/tree/main/packages/durable) stores the conversation, so it survives a dropped connection, a server restart and a change of device.
 
 ## Develop
 
@@ -60,6 +105,8 @@ bb plugin install .
 ```
 
 The tests use fake providers and need no keys.
+
+The screenshots come from a separate bb instance with invented projects and threads. Its voice provider was the test suite's fake session, so no provider was called: the spoken lines were scripted, while the control, the tools, the navigation and the commands were the plugin's own.
 
 ## License
 
