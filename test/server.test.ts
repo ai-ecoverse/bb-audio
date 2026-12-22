@@ -331,3 +331,78 @@ test("hangs up after silence", async () => {
   vi.advanceTimersByTime(5 * 60_000 + 15_000);
   expect((await page.next("ended")).reason).toBe("idle");
 });
+
+test("lists a provider's voices, and speaks with the chosen one", async () => {
+  const { call, harness } = await setup();
+  const listed = (await harness.behavior.callRpc("voices", { provider: "openai" })) as {
+    chosen: string;
+    voices: Array<{ id: string }>;
+  };
+  expect(listed.chosen).toBe("marin");
+  const other = listed.voices.find(({ id }) => id !== "marin")!.id;
+  await harness.behavior.callRpc("setVoice", { provider: "openai", voice: other });
+  await expect(harness.behavior.callRpc("setVoice", { provider: "openai", voice: "eve" })).rejects.toThrow();
+  const session = await (await call()).started();
+  expect(session.context.voice).toBe(other);
+  expect(await harness.behavior.callRpc("voices", { provider: "xai" })).toMatchObject({ chosen: "eve" });
+});
+
+test("plays a voice sample, pays for it once, and keeps only a whole one", async () => {
+  const { harness, provider } = await setup();
+  const ask = (voice: string, id = "xai") =>
+    harness.behavior.fetchHttp("POST", "/sample", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ provider: id, voice }),
+    });
+  expect((await ask("eve", "nobody")).status).toBe(400);
+  expect((await ask("marin")).status).toBe(404);
+  const missing = await ask("jade", "meta");
+  expect(missing.status).toBe(409);
+  expect(((await missing.json()) as { message: string }).message).toContain("Meta");
+  expect(provider.sessions).toHaveLength(0);
+
+  const format = { encoding: "pcm16" as const, sampleRate: 24000, channels: 1 as const };
+  const audio = { type: "output_audio" as const, itemId: "a", chunk: { data: new Uint8Array([1, 2]), format, timestamp: 0 } };
+  const speak = async (index: number) => {
+    const response = ask("eve");
+    await vi.waitFor(() => expect(provider.sessions[index]).toBeDefined());
+    provider.sessions[index]!.push({ type: "session_start", sessionId: "s" }, audio);
+    return new Uint8Array(await (await Promise.all([response, finish(index)]))[0].arrayBuffer());
+  };
+  const finish = async (index: number) => {
+    const session = provider.sessions[index]!;
+    if (index === 0) session.drop();
+    else session.push({ type: "response_done", responseId: "r" } as never);
+  };
+  expect([...(await speak(0))]).toEqual([1, 2]);
+  expect([...(await speak(1))]).toEqual([1, 2]);
+  expect([...new Uint8Array(await (await ask("eve")).arrayBuffer())]).toEqual([1, 2]);
+  expect(provider.sessions).toHaveLength(2);
+  await vi.waitFor(async () =>
+    expect(await harness.behavior.callRpc("spending", null)).toMatchObject({
+      today: { cost: 0.02 },
+      providers: [{ name: "Grok Voice", cost: 0.02 }],
+    }),
+  );
+
+  const failing = ask("rex");
+  await vi.waitFor(() => expect(provider.sessions).toHaveLength(3));
+  provider.sessions[2]!.push({ type: "error", error: "Incorrect API key", fatal: true });
+  provider.sessions[2]!.drop();
+  const failed = await failing;
+  expect(failed.status).toBe(502);
+  expect(await failed.json()).toEqual({ message: "Incorrect API key" });
+});
+
+test("tells the page what the call costs, and books it at the end", async () => {
+  const { call, harness } = await setup();
+  const page = await call();
+  await page.started();
+  expect(await page.next("spend")).toMatchObject({ perMinute: 0.05 });
+  await page.tell({ type: "stop" });
+  await page.next("ended");
+  await vi.waitFor(async () =>
+    expect(await harness.behavior.callRpc("spending", null)).toMatchObject({ today: { cost: 0.01 } }),
+  );
+});

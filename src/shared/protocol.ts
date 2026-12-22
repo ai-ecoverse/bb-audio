@@ -1,4 +1,8 @@
+import type { ProviderId } from "../server/providers.ts";
 import { z } from "zod";
+
+/** Tells open settings pages to read the spending again. */
+export const SPENDING_CHANNEL = "spending";
 
 export const viewSchema = z.object({
   threadId: z.string().nullable(),
@@ -34,8 +38,10 @@ export type UiCommand =
 export type EndReason = "user" | "idle" | "replaced" | "error" | "reload";
 
 export type ServerMessage =
-  | { type: "ready"; provider: string; model: string; voice: string }
+  | { type: "ready"; provider: string; providerId: ProviderId; model: string; voice: string }
   | { type: "reconnecting" }
+  /** What the call has cost so far, an estimate until it ends, and what each further minute adds. */
+  | { type: "spend"; cost: number; seconds: number; perMinute: number }
   /** The binary messages that follow belong to this item. */
   | { type: "item"; itemId: string }
   | { type: "flush" }

@@ -33,7 +33,13 @@ Open **Settings → Audio**, choose a provider, and add its API key.
 | Grok | Grok Voice | [console.x.ai](https://console.x.ai) |
 | Meta | Muse Realtime Voice | [dev.meta.ai](https://dev.meta.ai) |
 
-Each provider has its own voice setting. Providers charge for as long as a conversation is open, even when it is muted, so it hangs up after five minutes of silence. You can change that too.
+Below the form, pick a voice for that provider and press **Listen** to hear it introduce itself. The first time costs about a cent or less; after that the sample is played from your bb server.
+
+## What it costs
+
+Providers charge for as long as a conversation is open, even when it is muted, so it hangs up after five minutes of silence. You can change that in the settings.
+
+During a conversation, the control shows its length and cost so far. The cost is an estimate from the provider's list prices. When you hang up, the amount that pi-audio works out for the whole session is added to **Spending** in the settings, which shows today, this month and the total. Your provider's bill is what counts.
 
 ## Privacy
 

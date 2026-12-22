@@ -84,7 +84,7 @@ function setup(openMicrophone?: () => Promise<never>) {
       }),
     openSocket: (url) => new FakeSocket(url) as unknown as WebSocket,
   });
-  const ready: ServerMessage = { type: "ready", provider: "P", model: "m", voice: "v" };
+  const ready: ServerMessage = { type: "ready", provider: "P", providerId: "xai", model: "m", voice: "v" };
   const call = async () => {
     await client.start();
     const socket = FakeSocket.all.at(-1)!;
@@ -106,8 +106,8 @@ test("one button starts, mutes and unmutes; hanging up releases the microphone",
   speak();
   expect(socket.sent).toEqual([]);
   socket.open();
-  socket.server({ type: "ready", provider: "P", model: "m", voice: "v" });
-  expect(client.state()).toMatchObject({ phase: "live", muted: false, provider: "P" });
+  socket.server({ type: "ready", provider: "P", providerId: "xai", model: "m", voice: "v" });
+  expect(client.state()).toMatchObject({ phase: "live", muted: false, provider: { id: "xai", name: "P" } });
   speak();
   expect(socket.sent[0]).toEqual({ type: "start", view: { threadId: "thr_1", projectId: null } });
   expect(socket.sent[1]).toBeInstanceOf(ArrayBuffer);

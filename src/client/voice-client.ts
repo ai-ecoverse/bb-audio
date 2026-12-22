@@ -1,3 +1,4 @@
+import type { ProviderId } from "../server/providers.ts";
 import type { ClientMessage, ServerMessage, UiCommand, View } from "../shared/protocol.ts";
 import { type Microphone, openAudioContext, openMicrophone, Speaker } from "./audio.ts";
 
@@ -16,7 +17,9 @@ export interface Line {
 export interface VoiceState {
   phase: Phase;
   muted: boolean;
-  provider: string | null;
+  provider: { id: ProviderId; name: string } | null;
+  /** What the call has cost at a moment on this page's clock, and what each minute adds. */
+  spend: { cost: number; seconds: number; perMinute: number; at: number } | null;
   lines: readonly Line[];
   /** Why the last conversation ended or did not start, until dismissed. */
   notice: { text: string; settings: boolean } | null;
@@ -38,7 +41,7 @@ const browserDevices: VoiceDevices = {
   openSocket: (url) => new WebSocket(url),
 };
 
-const IDLE: VoiceState = { phase: "idle", muted: false, provider: null, lines: [], notice: null };
+const IDLE: VoiceState = { phase: "idle", muted: false, provider: null, spend: null, lines: [], notice: null };
 const MAX_LINES = 6;
 
 function explain(error: unknown): string {
@@ -245,11 +248,16 @@ class Call {
     switch (message.type) {
       case "ready":
         this.#retries = 0;
-        this.#host.set({ phase: "live", provider: message.provider });
+        this.#host.set({ phase: "live", provider: { id: message.providerId, name: message.provider } });
         return;
       case "reconnecting":
         this.#host.set({ phase: "reconnecting" });
         return;
+      case "spend": {
+        const { cost, seconds, perMinute } = message;
+        this.#host.set({ spend: { cost, seconds, perMinute, at: performance.now() } });
+        return;
+      }
       case "item":
         this.speaker.setItem(message.itemId);
         return;
