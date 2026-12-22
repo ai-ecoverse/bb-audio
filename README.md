@@ -9,6 +9,8 @@ Talk to [bb](https://getbb.app). bb-audio adds a full-duplex voice conversation 
 - "What needs me?"
 - "Pin this thread", "rename it to Release checklist", "how much of my usage is left?"
 
+When you open a thread by voice, it says in a sentence how that thread stands and what it needs from you. Other threads you name in a message or dictation become links.
+
 When a thread you messaged by voice finishes, the voice tells you what it wrote, in a sentence or two. Decision cards are read from the Decisions plugin when it is installed; otherwise the voice knows only which threads wait for an answer.
 
 ## Use

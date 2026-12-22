@@ -10,6 +10,7 @@ import {
   summarize,
 } from "./commands.ts";
 import { decisionsFor, listDecisions } from "./decisions.ts";
+import { linkThreads, MARK_THREADS, messageInput } from "./mentions.ts";
 import { mostRelevant } from "./relevance.ts";
 import {
   excerpt,
@@ -117,9 +118,25 @@ async function withThread(
   return work(lookup.found);
 }
 
+/** What the user would otherwise ask next about a thread that just opened. */
+async function briefing(sdk: Sdk, { id }: Thread): Promise<string> {
+  const [reply, waiting] = await Promise.all([
+    sdk.threads.output({ threadId: id }).then(
+      ({ output }) => (output === null ? "It has not replied yet." : `Latest reply:\n${excerpt(output, 3000)}`),
+      () => "Its latest reply could not be read.",
+    ),
+    listDecisions(sdk).then(
+      (all) => all.find(({ threadId }) => threadId === id)?.asks ?? [],
+      () => [],
+    ),
+  ]);
+  return waiting.length === 0 ? reply : `Waits for the user:\n${waiting.join("\n")}\n${reply}`;
+}
+
 export const voiceTools: Record<string, VoiceTool> = {
   show_thread: {
-    description: "Open a thread on the user's screen.",
+    description:
+      "Open a thread on the user's screen. You get its state, its agent's latest reply and what waits for the user, to say in one sentence how it stands.",
     properties: { thread: THREAD },
     required: ["thread"],
     run: (args, host) =>
@@ -128,7 +145,11 @@ export const voiceTools: Record<string, VoiceTool> = {
         host,
         async (thread) => {
           await host.ui({ kind: "thread", threadId: thread.id });
-          return { text: `Now showing ${describe(thread)}.`, label: `Opened ${titleOf(thread)}`, ok: true };
+          return {
+            text: `Now showing ${describe(thread)}.\n${await briefing(host.sdk, thread)}`,
+            label: `Opened ${titleOf(thread)}`,
+            ok: true,
+          };
         },
         { guess: true },
       ),
@@ -223,24 +244,28 @@ export const voiceTools: Record<string, VoiceTool> = {
       message: {
         type: "string",
         description:
-          "The message, written as the user would type it: complete, in their words, without filler.",
+          `The message, written as the user would type it: complete, in their words, without filler.${MARK_THREADS}`,
       },
     },
     required: ["thread", "message"],
     run: (args, host) =>
       withThread(args, host, async (thread) => {
-        const message = args.message?.trim() ?? "";
-        if (message === "") return failed("The message is empty. Ask the user what to send.");
+        const { parts, plain, note } = await linkThreads(
+          host.sdk,
+          args.message?.trim() ?? "",
+          host.view().threadId,
+        );
+        if (plain === "") return failed("The message is empty. Ask the user what to send.");
         await host.sdk.threads.send({
           threadId: thread.id,
           mode: "auto",
-          input: [{ type: "text", text: message, mentions: [] }],
+          input: [messageInput(parts)],
         });
         host.watch(thread.id);
         await host.ui({ kind: "thread", threadId: thread.id }).catch(() => undefined);
         return {
-          text: `Sent to ${describe(thread)}: ${message}`,
-          label: `Told ${titleOf(thread)}: ${clip(message, 140)}`,
+          text: `Sent to ${describe(thread)}: ${plain}${note}`,
+          label: `Told ${titleOf(thread)}: ${clip(plain, 140)}`,
           ok: true,
         };
       }),
@@ -307,16 +332,17 @@ export const voiceTools: Record<string, VoiceTool> = {
     description:
       "Open the new-thread screen with a prompt filled in. The user reviews it and presses send.",
     properties: {
-      prompt: { type: "string", description: "The task for the new thread, written out in full." },
+      prompt: { type: "string", description: `The task for the new thread, written out in full.${MARK_THREADS}` },
       project: { type: "string", description: "The project's name, when the user named one." },
     },
     required: ["prompt"],
     async run(args, host) {
       const project = args.project ? await findProject(host.sdk, args.project) : undefined;
       if (args.project && project === undefined) return failed(`No project matches "${args.project}".`);
-      await host.ui({ kind: "compose", prompt: args.prompt ?? "", projectId: project?.id });
+      const { parts, plain, note } = await linkThreads(host.sdk, args.prompt ?? "", host.view().threadId);
+      await host.ui({ kind: "compose", prompt: plain, parts, projectId: project?.id });
       return {
-        text: "The draft is on screen. The user has to send it.",
+        text: `The draft is on screen. The user has to send it.${note}`,
         label: "Drafted a new thread",
         ok: true,
       };
@@ -326,12 +352,16 @@ export const voiceTools: Record<string, VoiceTool> = {
     description:
       "Type text into the message box on the user's screen without sending it. Use it when the user dictates, or says to write or type something.",
     properties: {
-      text: { type: "string", description: "The dictated text, punctuated, in the user's own words." },
+      text: {
+        type: "string",
+        description: `The dictated text, punctuated, in the user's own words.${MARK_THREADS}`,
+      },
     },
     required: ["text"],
     async run(args, host) {
-      await host.ui({ kind: "insert", text: args.text ?? "" });
-      return { text: "Typed. The user has to send it.", label: "Typed your dictation", ok: true };
+      const { parts, plain, note } = await linkThreads(host.sdk, args.text ?? "", host.view().threadId);
+      await host.ui({ kind: "insert", text: plain, parts });
+      return { text: `Typed. The user has to send it.${note}`, label: "Typed your dictation", ok: true };
     },
   },
   look_at_screen: {

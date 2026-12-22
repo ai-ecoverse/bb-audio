@@ -413,3 +413,67 @@ test("gives Grok the names it may hear, and nobody else", async () => {
   const openai = await (await (await setup()).call()).started();
   expect(openai.context).not.toHaveProperty("vocabulary");
 });
+
+test("says how a thread stands when it opens", async () => {
+  const { call, decisions } = await setup();
+  const page = await call();
+  const session = await page.started();
+  const open = async (count: number) => {
+    session.push(toolCall("show_thread", { thread: "project manager" }, `c${count}`));
+    const ui = await page.next("ui", count);
+    await page.tell({ type: "ui_result", id: ui.id, ok: true });
+    await vi.waitFor(() => expect(session.named("respond")).toHaveLength(count));
+    return answer(session, count - 1);
+  };
+  const quiet = await open(1);
+  expect(quiet).toContain("All green.");
+  expect(quiet).not.toContain("Waits for the user");
+  decisions.mockResolvedValue({
+    failed: [],
+    questions: [],
+    approvals: [{ threadId: "thr_pm", title: "Project Manager", detail: "Merge #7" }],
+    cards: [],
+  });
+  expect(await open(2)).toContain("Waits for the user:\nApproval needed: Merge #7");
+});
+
+test("links threads that a message names, and leaves unclear names as text", async () => {
+  const { call, done } = await setup();
+  const page = await call();
+  const session = await page.started();
+  session.push(
+    toolCall("tell_thread", {
+      thread: "project manager",
+      message: "Ask [[kernel coordinator 2]] and [[zebra]], please.",
+    }),
+  );
+  await vi.waitFor(() => expect(done).toHaveBeenCalled());
+  const projectId = threads[2]!.projectId;
+  expect(done.mock.calls[0]).toMatchObject([
+    {
+      threadId: "thr_pm",
+      input: [
+        {
+          text: "Ask @thread:thr_k2 and zebra, please.",
+          mentions: [
+            { start: 4, end: 18, resource: { kind: "thread", threadId: "thr_k2", projectId, label: "Kernel Coordinator 2" } },
+          ],
+        },
+      ],
+    },
+  ]);
+  const shown = await page.next("ui");
+  await page.tell({ type: "ui_result", id: shown.id, ok: true });
+  await vi.waitFor(() => expect(session.named("respond")).toHaveLength(1));
+  expect(answer(session)).toContain("Not linked, because no single thread fits: zebra.");
+  expect((await page.next("action")).label).toBe(
+    "Told Project Manager: Ask Kernel Coordinator 2 and zebra, please.",
+  );
+
+  session.push(toolCall("dictate", { text: "See [[project manager]]." }, "c2"));
+  expect((await page.next("ui", 2)).command).toEqual({
+    kind: "insert",
+    text: "See Project Manager.",
+    parts: ["See ", { kind: "thread", threadId: "thr_pm", projectId: threads[0]!.projectId, label: "Project Manager" }, "."],
+  });
+});
