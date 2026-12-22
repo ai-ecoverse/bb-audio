@@ -40,7 +40,7 @@
   "dependencies": {
     "@ai-ecoverse/pi-audio": "1.28.0",
     "@earendil-works/chord": "1.10.0",
-    "@earendil-works/pi-ai": "1.10.0",
+    "@earendil-works/pi-ai": "1.11.0",
     "@earendil-works/pi-durable": "1.10.0",
     "@radix-ui/react-slot": "^1.5.1",
     "class-variance-authority": "^0.7.1",
