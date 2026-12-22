@@ -1,4 +1,5 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { relevanceOf } from "./relevance.ts";
 
 type Sdk = BbPluginApi["sdk"];
 type ListedThread = Awaited<ReturnType<Sdk["threads"]["list"]>>[number];
@@ -79,6 +80,7 @@ export const excerpt = (text: string, limit: number): string => {
 
 const LIKELY = 0.6;
 const CLEAR_LEAD = 0.1;
+const CLEAR_RELEVANCE = 0.2;
 const PAGE = 200;
 const MAX_PAGES = 5;
 
@@ -92,19 +94,35 @@ export async function listThreads(sdk: Sdk, archived: boolean): Promise<Thread[]
   return threads;
 }
 
+interface Ranked {
+  thread: Thread;
+  /** How well the title fits. */
+  score: number;
+  /** How likely the user means a thread like this at all. */
+  relevance: number;
+}
+
+/** Relevance orders titles that fit about equally well, and never beats a clearly better title. */
+const RELEVANCE_WEIGHT = 0.09;
+const weigh = (score: number, relevance: number): number => score + RELEVANCE_WEIGHT * relevance;
+
 /** Titles that fit what was said, best first. */
-export async function rankThreads(
-  sdk: Sdk,
-  spoken: string,
-  archived = false,
-): Promise<Array<{ thread: Thread; score: number }>> {
-  const ranked = (await listThreads(sdk, archived)).map((thread) => ({
-    thread,
-    score: scoreTitle(spoken, titleOf(thread)),
-  }));
-  return ranked
+export function rankTitles(spoken: string, threads: Thread[]): Ranked[] {
+  const relevance = relevanceOf(threads);
+  return threads
+    .map((thread) => ({
+      thread,
+      score: scoreTitle(spoken, titleOf(thread)),
+      relevance: relevance.thread(thread),
+    }))
     .filter(({ score }) => score >= 0.35)
-    .sort((a, b) => b.score - a.score || b.thread.updatedAt - a.thread.updatedAt);
+    .sort((a, b) => weigh(b.score, b.relevance) - weigh(a.score, a.relevance));
+}
+
+export interface LookupOptions {
+  archived?: boolean;
+  /** Settle a tie between titles for the clearly more relevant thread, where a wrong guess does no harm. */
+  guess?: boolean;
 }
 
 /**
@@ -115,7 +133,7 @@ export async function findThread(
   sdk: Sdk,
   spoken: string,
   currentThreadId: string | null,
-  archived = false,
+  { archived = false, guess = false }: LookupOptions = {},
 ): Promise<Lookup> {
   const name = spoken.trim();
   if (/^(current|this|this (one|thread)|the current (one|thread))$/i.test(name)) {
@@ -125,12 +143,42 @@ export async function findThread(
   if (/^thr_[a-z0-9]+$/.test(name)) {
     return { found: await sdk.threads.get({ threadId: name }), exact: true };
   }
-  const ranked = await rankThreads(sdk, name, archived);
-  const [best, second] = ranked;
+  const ranked = rankTitles(name, await listThreads(sdk, archived));
+  const [best, ...others] = ranked;
   if (best === undefined) return { candidates: [] };
-  const lead = best.score - (second?.score ?? 0);
-  if (best.score >= LIKELY && lead >= CLEAR_LEAD) {
+  const rivals = others.filter(({ score }) => best.score - score < CLEAR_LEAD);
+  const settled = guess && rivals.every(({ relevance }) => best.relevance - relevance >= CLEAR_RELEVANCE);
+  if (best.score >= LIKELY && (rivals.length === 0 || settled)) {
     return { found: best.thread, exact: best.score >= 0.8 };
   }
   return { candidates: ranked.slice(0, 5).map(({ thread }) => thread) };
+}
+
+export interface RankedProject {
+  id: string;
+  name: string;
+  /** How well the name fits, or 1 when none was given. */
+  score: number;
+  recentThreads: number;
+}
+
+/** Projects that fit a spoken name, or all of them, those with the most recent threads first. */
+export async function rankProjects(sdk: Sdk, spoken = ""): Promise<RankedProject[]> {
+  const [projects, threads] = await Promise.all([sdk.projects.list(), listThreads(sdk, false)]);
+  const relevance = relevanceOf(threads);
+  return projects
+    .map(({ id, name }) => ({
+      id,
+      name,
+      score: spoken.trim() === "" ? 1 : scoreTitle(spoken, name),
+      recentThreads: relevance.recentThreads(id),
+    }))
+    .filter(({ score }) => score >= 0.35)
+    .sort((a, b) => weigh(b.score, relevance.project(b.id)) - weigh(a.score, relevance.project(a.id)));
+}
+
+/** The project a spoken name means. */
+export async function findProject(sdk: Sdk, spoken: string): Promise<RankedProject | undefined> {
+  const [best] = await rankProjects(sdk, spoken);
+  return best !== undefined && best.score >= LIKELY ? best : undefined;
 }

@@ -10,7 +10,18 @@ import {
   summarize,
 } from "./commands.ts";
 import { decisionsFor, listDecisions } from "./decisions.ts";
-import { excerpt, findThread, listThreads, rankThreads, scoreTitle, type Thread, titleOf } from "./threads.ts";
+import { mostRelevant } from "./relevance.ts";
+import {
+  excerpt,
+  findProject,
+  findThread,
+  listThreads,
+  type LookupOptions,
+  rankProjects,
+  rankTitles,
+  type Thread,
+  titleOf,
+} from "./threads.ts";
 
 type Sdk = BbPluginApi["sdk"];
 
@@ -69,14 +80,29 @@ const PATIENCE_MS = 15_000;
 
 const failed = (text: string): Outcome => ({ text, ok: false });
 
+/** "3 threads:" and the first few of them. */
+const listing = (count: number, noun: string, shown: string[]): string =>
+  `${count} ${noun}${count === 1 ? "" : "s"}${count > shown.length ? `, the first ${shown.length} are` : ""}:\n${shown.join("\n")}`;
+
+async function projectOnScreen({ sdk, view }: ToolHost): Promise<string | null> {
+  const { threadId, projectId } = view();
+  if (projectId !== null || threadId === null) return projectId;
+  return (await sdk.threads.get({ threadId })).projectId;
+}
+
+const projectNamed = async (name: string, host: ToolHost): Promise<string | undefined> =>
+  /^(current|this|this project)$/i.test(name)
+    ? ((await projectOnScreen(host)) ?? undefined)
+    : (await findProject(host.sdk, name))?.id;
+
 async function withThread(
   args: Record<string, string>,
   host: ToolHost,
   work: (thread: Thread) => Promise<Outcome>,
-  options: { archived?: boolean; exact?: boolean } = {},
+  options: LookupOptions & { exact?: boolean } = {},
 ): Promise<Outcome> {
   const spoken = args.thread ?? "";
-  const lookup = await findThread(host.sdk, spoken, host.view().threadId, options.archived);
+  const lookup = await findThread(host.sdk, spoken, host.view().threadId, options);
   if ("candidates" in lookup) {
     if (lookup.candidates.length === 0) return failed(`No thread matches "${spoken}".`);
     return failed(
@@ -97,16 +123,25 @@ export const voiceTools: Record<string, VoiceTool> = {
     properties: { thread: THREAD },
     required: ["thread"],
     run: (args, host) =>
-      withThread(args, host, async (thread) => {
-        await host.ui({ kind: "thread", threadId: thread.id });
-        return { text: `Now showing ${describe(thread)}.`, label: `Opened ${titleOf(thread)}`, ok: true };
-      }),
+      withThread(
+        args,
+        host,
+        async (thread) => {
+          await host.ui({ kind: "thread", threadId: thread.id });
+          return { text: `Now showing ${describe(thread)}.`, label: `Opened ${titleOf(thread)}`, ok: true };
+        },
+        { guess: true },
+      ),
   },
   find_threads: {
     description:
-      "List threads, best match first, or the most recently active ones without a query. Use it to answer which threads exist, are running, or need the user.",
+      "List threads, the ones the user most likely means first: by recency within a project, and otherwise also by how busy their project is. Use it to answer which threads exist, are running, or need the user.",
     properties: {
-      query: { type: "string", description: "Words from the title. Leave out to list recent threads." },
+      query: { type: "string", description: "Words from the title. Leave out to list all." },
+      project: {
+        type: "string",
+        description: 'Only threads of this project: its name, or "current" for the one on screen.',
+      },
       status: {
         type: "string",
         enum: ["any", "running", "waiting", "archived"],
@@ -115,22 +150,36 @@ export const voiceTools: Record<string, VoiceTool> = {
     },
     required: [],
     async run(args, host) {
-      const archived = args.status === "archived";
+      let threads = await listThreads(host.sdk, args.status === "archived");
+      const project = args.project?.trim() ?? "";
+      const projectId = project === "" ? undefined : await projectNamed(project, host);
+      if (project !== "" && projectId === undefined) return failed(`No project matches "${project}".`);
       const query = args.query?.trim() ?? "";
-      let threads: Thread[];
-      if (query === "") {
-        threads = await listThreads(host.sdk, archived);
-        threads.sort((a, b) => b.updatedAt - a.updatedAt);
-      } else {
-        threads = (await rankThreads(host.sdk, query, archived)).map(({ thread }) => thread);
-      }
+      const ranked = query === "" ? undefined : rankTitles(query, threads).map(({ thread }) => thread);
+      threads = ranked?.filter((thread) => projectId === undefined || thread.projectId === projectId) ??
+        mostRelevant(threads, projectId);
       if (args.status === "running") threads = threads.filter((thread) => thread.status === "active");
       if (args.status === "waiting") threads = threads.filter((thread) => thread.hasPendingInteraction === true);
       if (threads.length === 0) return { text: "No threads match.", ok: true };
-      const shown = threads.slice(0, LISTED).map(describe).join("\n");
-      const count = threads.length === 1 ? "1 thread" : `${threads.length} threads`;
-      const which = threads.length > LISTED ? `, the first ${LISTED} are` : "";
-      return { text: `${count}${which}:\n${shown}`, ok: true };
+      const names = new Map((await host.sdk.projects.list()).map(({ id, name }) => [id, name]));
+      const shown = threads.slice(0, LISTED).map((thread) => {
+        const name = names.get(thread.projectId);
+        return projectId !== undefined || name === undefined ? describe(thread) : `${describe(thread)} in ${name}`;
+      });
+      return { text: listing(threads.length, "thread", shown), ok: true };
+    },
+  },
+  find_projects: {
+    description: "List projects, those with the most recent threads first, or the ones that fit a name.",
+    properties: { query: { type: "string", description: "Words from the name. Leave out to list all." } },
+    required: [],
+    async run(args, host) {
+      const projects = await rankProjects(host.sdk, args.query);
+      if (projects.length === 0) return { text: "No projects match.", ok: true };
+      const shown = projects
+        .slice(0, LISTED)
+        .map(({ id, name, recentThreads }) => `${name} (${id}), ${recentThreads} open threads active this week`);
+      return { text: listing(projects.length, "project", shown), ok: true };
     },
   },
   read_thread: {
@@ -138,11 +187,16 @@ export const voiceTools: Record<string, VoiceTool> = {
     properties: { thread: THREAD },
     required: ["thread"],
     run: (args, host) =>
-      withThread(args, host, async (thread) => {
-        const { output } = await host.sdk.threads.output({ threadId: thread.id });
-        const reply = output === null ? "It has not replied yet." : `Latest reply:\n${excerpt(output, 6000)}`;
-        return { text: `${describe(thread)}\n${reply}`, label: `Read ${titleOf(thread)}`, ok: true };
-      }),
+      withThread(
+        args,
+        host,
+        async (thread) => {
+          const { output } = await host.sdk.threads.output({ threadId: thread.id });
+          const reply = output === null ? "It has not replied yet." : `Latest reply:\n${excerpt(output, 6000)}`;
+          return { text: `${describe(thread)}\n${reply}`, label: `Read ${titleOf(thread)}`, ok: true };
+        },
+        { guess: true },
+      ),
   },
   list_decisions: {
     description:
@@ -153,10 +207,12 @@ export const voiceTools: Record<string, VoiceTool> = {
       if (!args.thread?.trim()) {
         return listDecisions(host.sdk).then((all) => ({ text: decisionsFor(all, null), ok: true }));
       }
-      return withThread(args, host, async (thread) => ({
-        text: decisionsFor(await listDecisions(host.sdk), thread.id),
-        ok: true,
-      }));
+      return withThread(
+        args,
+        host,
+        async (thread) => ({ text: decisionsFor(await listDecisions(host.sdk), thread.id), ok: true }),
+        { guess: true },
+      );
     },
   },
   tell_thread: {
@@ -241,7 +297,7 @@ export const voiceTools: Record<string, VoiceTool> = {
     required: ["project"],
     async run(args, host) {
       const spoken = args.project ?? "";
-      const project = await matchProject(host.sdk, spoken);
+      const project = await findProject(host.sdk, spoken);
       if (project === undefined) return failed(`No project matches "${spoken}".`);
       await host.ui({ kind: "project", projectId: project.id });
       return { text: `Now showing the project ${project.name}.`, label: `Opened ${project.name}`, ok: true };
@@ -256,7 +312,7 @@ export const voiceTools: Record<string, VoiceTool> = {
     },
     required: ["prompt"],
     async run(args, host) {
-      const project = args.project ? await matchProject(host.sdk, args.project) : undefined;
+      const project = args.project ? await findProject(host.sdk, args.project) : undefined;
       if (args.project && project === undefined) return failed(`No project matches "${args.project}".`);
       await host.ui({ kind: "compose", prompt: args.prompt ?? "", projectId: project?.id });
       return {
@@ -319,12 +375,10 @@ export const voiceTools: Record<string, VoiceTool> = {
     },
     required: ["command"],
     async run(args, host) {
-      const { threadId, projectId } = host.view();
       const words = await resolveNames(splitCommand(args.command ?? ""), {
-        threadId,
-        projectId:
-          projectId ?? (threadId === null ? null : (await host.sdk.threads.get({ threadId })).projectId),
-        findProject: async (name) => (await matchProject(host.sdk, name))?.id,
+        threadId: host.view().threadId,
+        projectId: await projectOnScreen(host),
+        findProject: async (name) => (await findProject(host.sdk, name))?.id,
       });
       if (words.length === 0) return failed("The command is empty.");
       if (printsCredential(words)) {
@@ -358,14 +412,6 @@ export const voiceTools: Record<string, VoiceTool> = {
     },
   },
 };
-
-async function matchProject(sdk: Sdk, spoken: string) {
-  const ranked = (await sdk.projects.list())
-    .map((project) => ({ project, score: scoreTitle(spoken, project.name) }))
-    .sort((a, b) => b.score - a.score);
-  const best = ranked[0];
-  return best !== undefined && best.score >= 0.6 ? best.project : undefined;
-}
 
 export const toolDefinitions: Tool[] = Object.entries(voiceTools).map(
   ([name, { description, properties, required }]) =>
