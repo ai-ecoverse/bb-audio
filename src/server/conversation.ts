@@ -12,6 +12,7 @@ import { SAMPLE_RATE } from "../shared/sample-rate.ts";
 import type { RunCli } from "./commands.ts";
 import type { Memory } from "./memory.ts";
 import type { Connect, VoiceProvider } from "./providers.ts";
+import type { Spent } from "./spending.ts";
 import { excerpt } from "./threads.ts";
 import { runTool, toolDefinitions, type ToolHost } from "./tools.ts";
 
@@ -54,6 +55,7 @@ export interface ConversationOptions {
   retryMs?: number;
   view: View;
   onEnd(): void;
+  onSpent(spent: Spent): void;
 }
 
 const isSilent = (chunk: Uint8Array): boolean => chunk.every((byte) => byte === 0);
@@ -70,7 +72,11 @@ export class Conversation {
   #connectingAt = 0;
   #started = false;
   #ended = false;
+  #ending: Promise<void> | undefined;
   #cost = 0;
+  #seconds = 0;
+  /** Of the open session, to estimate what it costs before the provider says so. */
+  #meter: { startedAt: number; outputBytes: number } | undefined;
   #lastActive = Date.now();
   #idleTimer: ReturnType<typeof setInterval>;
   #goodbye: ReturnType<typeof setTimeout> | undefined;
@@ -93,12 +99,12 @@ export class Conversation {
       news: (text) => this.#queueNews(text),
       watch: (threadId) => this.#watched.add(threadId),
       hangUp: () => {
-        this.#goodbye ??= setTimeout(() => this.end("user"), GOODBYE_TIMEOUT_MS);
+        this.#goodbye ??= setTimeout(() => void this.end("user"), GOODBYE_TIMEOUT_MS);
       },
     };
     this.#idleTimer = setInterval(
       () => {
-        if (Date.now() - this.#lastActive >= options.idleMs) this.end("idle");
+        if (Date.now() - this.#lastActive >= options.idleMs) void this.end("idle");
       },
       Math.min(15_000, options.idleMs),
     );
@@ -120,7 +126,7 @@ export class Conversation {
       this.#started = false;
       if (Date.now() - openedAt > STABLE_MS) attempt = 0;
       if (attempt >= (everStarted ? MAX_ATTEMPTS : MAX_FIRST_ATTEMPTS)) {
-        this.end("error", failure ?? "The voice service closed the connection.");
+        void this.end("error", failure ?? "The voice service closed the connection.");
         return;
       }
       this.#options.log.info(`voice session closed, reconnecting: ${failure ?? "no reason given"}`);
@@ -154,7 +160,7 @@ export class Conversation {
         this.#pendingUi.get(message.id)?.(message.ok ? null : (message.detail ?? "The page refused."));
         return;
       case "stop":
-        this.end("user");
+        void this.end("user");
         return;
     }
   }
@@ -188,8 +194,12 @@ export class Conversation {
     });
   }
 
-  end(reason: EndReason, message?: string): void {
-    if (this.#ended) return;
+  /** Resolves when the provider's session is closed and paid for. */
+  end(reason: EndReason, message?: string): Promise<void> {
+    return (this.#ending ??= this.#end(reason, message));
+  }
+
+  async #end(reason: EndReason, message?: string): Promise<void> {
     this.#ended = true;
     clearInterval(this.#idleTimer);
     clearTimeout(this.#goodbye);
@@ -201,15 +211,14 @@ export class Conversation {
       `conversation ended (${reason}) after ${Math.round((Date.now() - this.#openedAt) / 1000)} s`,
     );
     this.#options.onEnd();
-    void this.#close(session).finally(() => {
-      this.#options.page.send({
-        type: "ended",
-        reason,
-        cost: this.#cost,
-        ...(message === undefined ? {} : { message }),
-      });
-      this.#options.page.close();
+    await this.#close(session);
+    this.#options.page.send({
+      type: "ended",
+      reason,
+      cost: this.#cost,
+      ...(message === undefined ? {} : { message }),
     });
+    this.#options.page.close();
   }
 
   async #serve(): Promise<string | undefined> {
@@ -243,11 +252,33 @@ export class Conversation {
   async #close(session: RealtimeSession | undefined): Promise<void> {
     if (session === undefined) return;
     if (this.#session === session) this.#session = undefined;
+    const seconds = this.#sessionSeconds();
+    this.#meter = undefined;
     try {
-      this.#cost += (await session.close()).usage.cost.total;
+      const cost = (await session.close()).usage.cost.total;
+      this.#cost += cost;
+      this.#seconds += seconds;
+      this.#options.onSpent({ seconds, cost });
     } catch (error) {
       this.#options.log.warn(`closing the voice session failed: ${String(error)}`);
     }
+  }
+
+  #sessionSeconds(): number {
+    return this.#meter === undefined ? 0 : (Date.now() - this.#meter.startedAt) / 1000;
+  }
+
+  /** Providers charge for the time a session is open, and some also for the speech they send. */
+  #sendSpend(): void {
+    const { perInputMinute = 0, perOutputMinute = 0 } = this.#options.provider.model.audioCost ?? {};
+    const seconds = this.#sessionSeconds();
+    const outputSeconds = (this.#meter?.outputBytes ?? 0) / 2 / SAMPLE_RATE;
+    this.#options.page.send({
+      type: "spend",
+      cost: this.#cost + (seconds * perInputMinute + outputSeconds * perOutputMinute) / 60,
+      seconds: this.#seconds + seconds,
+      perMinute: perInputMinute,
+    });
   }
 
   #handle(session: RealtimeSession, event: RealtimeEvent): void {
@@ -258,7 +289,9 @@ export class Conversation {
         this.#kept = undefined;
         this.#options.log.info(`${provider.name} connected in ${Date.now() - this.#connectingAt} ms`);
         this.#lastActive = Date.now();
-        page.send({ type: "ready", provider: provider.name, model: provider.model.id, voice });
+        page.send({ type: "ready", provider: provider.name, providerId: provider.id, model: provider.model.id, voice });
+        this.#meter = { startedAt: Date.now(), outputBytes: 0 };
+        this.#sendSpend();
         return;
       case "input_speech_start":
         this.#lastActive = Date.now();
@@ -293,7 +326,8 @@ export class Conversation {
         void this.#runTool(session, event);
         return;
       case "response_done":
-        if (this.#goodbye !== undefined) this.end("user");
+        this.#sendSpend();
+        if (this.#goodbye !== undefined) void this.end("user");
         return;
     }
   }
@@ -302,6 +336,7 @@ export class Conversation {
   #play(itemId: string, chunk: Uint8Array): void {
     if (isSilent(chunk)) return;
     this.#lastActive = Date.now();
+    if (this.#meter !== undefined) this.#meter.outputBytes += chunk.byteLength;
     if (this.#itemId !== itemId) {
       this.#itemId = itemId;
       this.#options.page.send({ type: "item", itemId });

@@ -31,7 +31,7 @@ export function voiceInstructions(extra: string, callsTools: boolean, now = new 
 - Be brief: one short sentence is usually enough. No markdown, ids or URLs aloud.
 - Do not say what you are about to do, such as "I'll check" or "I'll pass that on". Do it, then speak once: "Sent." or "Opened." after an action, or the answer itself.
 - The user pauses to think in the middle of a sentence. While a request is unfinished, such as "please ask it to", stay silent and wait. Do not prompt them to go on.${callsTools ? UNFINISHED : ""}
-- For a list, say how many there are and name at most three: those waiting for the user first, then those running. Shorten long titles to the words that tell them apart, without version numbers.
+- For a list, say how many there are and name at most three, in the order the tool gives them. Shorten long titles to the words that tell them apart, without version numbers.
 - When you report what a thread wrote, put it in your own words in one or two sentences, starting with what the user has to know or decide.
 - When you hear only noise, or people who are not talking to you, stay silent.`,
     ACTING,

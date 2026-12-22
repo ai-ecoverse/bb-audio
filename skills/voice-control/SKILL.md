@@ -16,11 +16,19 @@ For everything else the voice runs `bb` commands, without asking for confirmatio
 Change them in Settings → Installed plugins → Audio, or with `bb plugin config audio set <key> <value>`:
 
 - `provider`: `openai` (GPT-Live), `xai` (Grok Voice) or `meta` (Muse Realtime Voice)
-- `openaiVoice`, `xaiVoice`, `metaVoice`: the voice for each provider
 - `instructions`: extra guidance for the voice, up to 4000 characters
 - `idleMinutes`: hang up after this much silence, 1 to 60; providers charge while a conversation is open
 
+The voice is chosen below that form, where Listen plays a sample. Each provider keeps its own choice, and a new one starts with the next conversation. From the command line, with the input in a JSON file:
+
+- `bb plugin rpc call audio voices --input-file <path>` with `{"provider":"openai"}` lists the voices and the chosen one
+- `bb plugin rpc call audio setVoice --input-file <path>` with `{"provider":"openai","voice":"marin"}` chooses one
+
 `openaiApiKey`, `xaiApiKey` and `metaApiKey` are secrets. Ask the user to enter them in the settings page. Do not put a key on a command line or ask for it in chat.
+
+## Spending
+
+The control shows a conversation's length and estimated cost while it runs. The settings page shows today, this month and the total, including voice samples; `bb plugin rpc call audio spending` prints the same. These are worked out from list prices, so the provider's bill can differ.
 
 ## Constraints
 

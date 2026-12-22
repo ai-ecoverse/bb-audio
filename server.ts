@@ -10,19 +10,45 @@ import {
   type ProviderId,
   providers,
   registerProviders,
-  voiceOptions,
+  PROVIDERS,
 } from "./src/server/providers.ts";
+import { openSpending } from "./src/server/spending.ts";
 import { titleOf } from "./src/server/threads.ts";
+import { sampleResponder, type Voice, voicesOf } from "./src/server/voices.ts";
 import { MICROPHONE_WORKLET } from "./src/shared/microphone-worklet.ts";
-import { clientMessageSchema, type ServerMessage } from "./src/shared/protocol.ts";
+import { clientMessageSchema, type ServerMessage, SPENDING_CHANNEL } from "./src/shared/protocol.ts";
+
+const providerId = z.enum(PROVIDERS);
+const voiceChoice = z.object({ provider: providerId, voice: z.string().min(1).max(200) }).strict();
+const spent = z.object({ seconds: z.number(), cost: z.number() });
 
 export const rpcContract = defineRpcContract({
   forget: { input: z.null(), output: z.object({ ok: z.literal(true) }) },
+  voices: {
+    experimental_description: "A provider's voices, and the one that is chosen.",
+    input: z.object({ provider: providerId }).strict(),
+    output: z.object({
+      provider: z.string(),
+      chosen: z.string(),
+      voices: z.array(z.object({ id: z.string(), name: z.string(), language: z.string().nullable() })),
+    }),
+  },
+  setVoice: {
+    experimental_description: "Choose the voice for a provider, from the next conversation on.",
+    input: voiceChoice,
+    output: z.object({ ok: z.literal(true) }),
+  },
+  spending: {
+    experimental_description: "What voice conversations and samples have cost, in US dollars.",
+    input: z.null(),
+    output: z.object({
+      today: spent,
+      month: spent,
+      total: spent,
+      providers: z.array(spent.extend({ name: z.string() })),
+    }),
+  },
 });
-
-const openaiVoices = voiceOptions(providers.openai);
-const xaiVoices = voiceOptions(providers.xai);
-const metaVoices = voiceOptions(providers.meta);
 
 /** The plugin, with the provider connection injectable for tests. */
 export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli) {
@@ -43,27 +69,6 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
       openaiApiKey: { type: "string", label: providers.openai.keyLabel, secret: true },
       xaiApiKey: { type: "string", label: providers.xai.keyLabel, secret: true },
       metaApiKey: { type: "string", label: providers.meta.keyLabel, secret: true },
-      openaiVoice: {
-        type: "select",
-        label: "OpenAI voice",
-        options: openaiVoices.options,
-        experimental_optionLabels: openaiVoices.labels,
-        default: providers.openai.defaultVoice,
-      },
-      xaiVoice: {
-        type: "select",
-        label: "Grok voice",
-        options: xaiVoices.options,
-        experimental_optionLabels: xaiVoices.labels,
-        default: providers.xai.defaultVoice,
-      },
-      metaVoice: {
-        type: "select",
-        label: "Meta voice",
-        options: metaVoices.options,
-        experimental_optionLabels: metaVoices.labels,
-        default: providers.meta.defaultVoice,
-      },
       instructions: {
         type: "string",
         label: "Extra instructions",
@@ -86,13 +91,32 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
       bb.log.warn(`voice memory could not be saved: ${String(error)}`),
     );
     let current: Conversation | undefined;
+    const spending = openSpending(bb.storage.kv, () => bb.realtime.publish(SPENDING_CHANNEL, null));
+    const pay = (provider: ProviderId, paid: { seconds: number; cost: number }) =>
+      spending
+        .add(provider, paid)
+        .catch((error) => bb.log.warn(`spending could not be saved: ${String(error)}`));
+    const samples = sampleResponder(
+      connect,
+      () => bb.storage.experimental_directory(),
+      (provider, paid) => void pay(provider.id, paid),
+    );
+
+    const findVoice = (provider: ProviderId, id: string | undefined): Voice | undefined =>
+      voicesOf(providers[provider]).find((voice) => voice.id === id);
+    const chosenVoice = async (provider: ProviderId): Promise<string> =>
+      findVoice(provider, await bb.storage.kv.get<string>(`voice.${provider}`))?.id ??
+      providers[provider].defaultVoice;
+    const keyOf = async (provider: ProviderId): Promise<string> => {
+      const values = await settings.get();
+      const keys = { openai: values.openaiApiKey, xai: values.xaiApiKey, meta: values.metaApiKey };
+      return keys[provider]?.trim() ?? "";
+    };
 
     async function converse(page: Page, view: { threadId: string | null; projectId: string | null }) {
       const values = await settings.get();
       const provider = providers[values.provider as ProviderId];
-      const keys = { openai: values.openaiApiKey, xai: values.xaiApiKey, meta: values.metaApiKey };
-      const voices = { openai: values.openaiVoice, xai: values.xaiVoice, meta: values.metaVoice };
-      const apiKey = keys[provider.id]?.trim() ?? "";
+      const [apiKey, voice] = await Promise.all([keyOf(provider.id), chosenVoice(provider.id)]);
       if (apiKey === "") {
         page.send({
           type: "ended",
@@ -104,7 +128,7 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
         page.close();
         return undefined;
       }
-      current?.end("replaced");
+      void current?.end("replaced");
       const conversation: Conversation = new Conversation({
         sdk: bb.sdk,
         log: bb.log,
@@ -112,13 +136,14 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
         provider,
         connect,
         apiKey,
-        voice: voices[provider.id],
+        voice,
         instructions: voiceInstructions(values.instructions, provider.callsTools),
         backendInstructions: backendInstructions(values.instructions),
         memory,
         runCli: runCli ?? bbCli(bb.server.loopbackBaseUrl),
         idleMs: values.idleMinutes * 60_000,
         view,
+        onSpent: (paid) => void pay(provider.id, paid),
         onEnd: () => {
           if (current === conversation) current = undefined;
         },
@@ -167,11 +192,11 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
             },
             parsed.data.view,
           );
-          if (gone) conversation?.end("user");
+          if (gone) void conversation?.end("user");
         },
         onClose() {
           gone = true;
-          conversation?.end("user");
+          void conversation?.end("user");
         },
       };
     });
@@ -185,7 +210,40 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
         }),
     );
 
+    // POST, so that another site cannot make the browser order samples: bb checks its origin.
+    bb.http.route("POST", "/sample", async (context) => {
+      const refuse = (message: string, status: number) => Response.json({ message }, { status });
+      const parsed = voiceChoice.safeParse(await context.req.json().catch(() => null));
+      if (!parsed.success) return refuse("That is not a voice.", 400);
+      const provider = providers[parsed.data.provider];
+      const voice = findVoice(provider.id, parsed.data.voice);
+      if (voice === undefined) return refuse(`${provider.name} has no such voice.`, 404);
+      const apiKey = await keyOf(provider.id);
+      if (apiKey === "") return refuse(`Add your ${provider.keyLabel} above to hear this voice.`, 409);
+      try {
+        return await samples.respond(provider, voice, apiKey);
+      } catch (error) {
+        const reason = error instanceof Error ? error.message : String(error);
+        bb.log.warn(`${provider.name} sample: ${reason}`);
+        return refuse(reason, 502);
+      }
+    });
+
     bb.rpc.register(rpcContract, {
+      voices: async ({ provider }) => ({
+        provider: providers[provider].name,
+        chosen: await chosenVoice(provider),
+        voices: voicesOf(providers[provider]),
+      }),
+      setVoice: async ({ provider, voice }) => {
+        if (findVoice(provider, voice) === undefined) throw new Error("There is no such voice.");
+        await bb.storage.kv.set(`voice.${provider}`, voice);
+        return { ok: true as const };
+      },
+      spending: async () => {
+        const { providers: paid, ...sums } = await spending.summary();
+        return { ...sums, providers: paid.map(({ id, ...rest }) => ({ name: providers[id].name, ...rest })) };
+      },
       forget: async () => {
         await memory.forget();
         return { ok: true as const };
@@ -200,7 +258,8 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
     });
 
     bb.onDispose(async () => {
-      current?.end("reload");
+      samples.stop();
+      await current?.end("reload");
       unregister();
       await memory.close();
     });

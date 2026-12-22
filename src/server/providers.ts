@@ -75,19 +75,3 @@ export const connectProvider: Connect = (provider, context, apiKey, backendInstr
   delegate.instructions = backendInstructions;
   return connectRealtime(provider.model, context, { apiKey });
 };
-
-/** Voices for a settings select: ids in catalog order, with the language each was made for. */
-export function voiceOptions(provider: VoiceProvider): {
-  options: [string, ...string[]];
-  labels: Record<string, string>;
-} {
-  const names = new Intl.DisplayNames(["en"], { type: "language", languageDisplay: "standard" });
-  const labels: Record<string, string> = {};
-  for (const voice of provider.model.voices) {
-    const title = voice.name.charAt(0).toUpperCase() + voice.name.slice(1);
-    const languages = (voice.languages ?? []).map((code) => names.of(code) ?? code);
-    labels[voice.id] = languages.length > 0 ? `${title}, ${languages.join(", ")}` : title;
-  }
-  const others = Object.keys(labels).filter((id) => id !== provider.defaultVoice);
-  return { options: [provider.defaultVoice, ...others], labels };
-}

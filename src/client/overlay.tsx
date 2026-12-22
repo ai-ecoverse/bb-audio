@@ -17,6 +17,8 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import type { UiCommand } from "../shared/protocol.ts";
+import { ProviderMark } from "./provider-mark.tsx";
+import { formatClock, formatCost, spendAt } from "./spend.ts";
 import { type Line, VoiceClient, type VoiceState } from "./voice-client.ts";
 
 export const voice = new VoiceClient();
@@ -182,6 +184,24 @@ function Caption({ line }: { line: Line }) {
   );
 }
 
+/** How long the call has lasted and what it has cost, ticking every second. */
+function Spend({ spend }: { spend: NonNullable<VoiceState["spend"]> }) {
+  const [now, setNow] = useState(() => performance.now());
+  useEffect(() => {
+    const timer = setInterval(() => setNow(performance.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  const { cost, seconds } = spendAt(spend, now);
+  return (
+    <span className="shrink-0 text-right text-xs tabular-nums text-muted-foreground">
+      <span className="block text-sm text-foreground">{formatClock(seconds)}</span>
+      <span className="block" title="Estimated from the provider's list price">
+        {formatCost(cost)}
+      </span>
+    </span>
+  );
+}
+
 export function VoiceOverlay() {
   useVoiceUi();
   const state = useSyncExternalStore(voice.subscribe, voice.state);
@@ -269,14 +289,13 @@ export function VoiceOverlay() {
             <span aria-hidden className="pointer-events-none absolute h-6 w-0.5 -rotate-45 rounded-full bg-current" />
           )}
         </Button>
-        <span className="min-w-0 flex-1">
-          <span role="status" className="block text-sm font-medium">
+        <span className="flex min-w-0 flex-1 items-center gap-2">
+          {state.provider !== null && <ProviderMark {...state.provider} className="size-4 shrink-0" />}
+          <span role="status" className="truncate text-sm font-medium">
             {status}
           </span>
-          {state.provider !== null && (
-            <span className="block truncate text-xs text-muted-foreground">{state.provider}</span>
-          )}
         </span>
+        {state.spend !== null && <Spend spend={state.spend} />}
         <Button
           variant="ghost"
           size="icon"
