@@ -328,6 +328,44 @@ export const voiceTools: Record<string, VoiceTool> = {
       return { text: `Now showing the project ${project.name}.`, label: `Opened ${project.name}`, ok: true };
     },
   },
+  start_thread: {
+    description:
+      "Start a new thread at once, with the task as its first message. Use it when the user says to start, kick off or have an agent do something; use draft_new_thread when they want to review the prompt first. The screen stays where it is.",
+    properties: {
+      prompt: { type: "string", description: `The task for the new thread, written out in full.${MARK_THREADS}` },
+      project: {
+        type: "string",
+        description: 'The project\'s name, when the user named one. Leave it out for the project on screen.',
+      },
+      title: { type: "string", description: "A short title, only when the user gave one." },
+    },
+    required: ["prompt"],
+    async run(args, host) {
+      const named = args.project?.trim() ?? "";
+      const projectId = named === "" ? await projectOnScreen(host) : await projectNamed(named, host);
+      if (projectId === null) return failed("No project is on screen. Ask the user which project.");
+      if (projectId === undefined) return failed(`No project matches "${named}".`);
+      const { parts, plain, note } = await linkThreads(host.sdk, args.prompt ?? "", host.view().threadId);
+      if (plain.trim() === "") return failed("The task is empty. Ask the user what the thread should do.");
+      const title = args.title?.trim();
+      const thread = await host.sdk.threads.spawn({
+        projectId,
+        environment: { type: "project-default" },
+        input: [messageInput(parts)],
+        ...(title ? { title } : {}),
+        origin: "plugin",
+        originPluginId: "audio",
+      });
+      host.watch(thread.id);
+      const project = await host.sdk.projects.get({ projectId }).catch(() => undefined);
+      const where = project === undefined ? "" : ` in ${project.name}`;
+      return {
+        text: `Started ${describe(thread)}${where}: ${plain}${note}`,
+        label: `Started a thread${where}: ${clip(title || plain, 140)}`,
+        ok: true,
+      };
+    },
+  },
   draft_new_thread: {
     description:
       "Open the new-thread screen with a prompt filled in. The user reviews it and presses send.",
@@ -395,7 +433,7 @@ export const voiceTools: Record<string, VoiceTool> = {
   },
   bb_command: {
     description:
-      "Run a bb command, for anything no other tool does: pin or rename threads, automations, projects, machines, providers, terminals, plugins, settings, usage, updates and more. It runs at once. Automations are listed one project at a time, so say which project the answer covers. Look the syntax up with bb_help first, except for these: thread pin current; thread unpin current; thread unread current; thread update current --title \"New title\"; thread spawn --project current --prompt \"Task\"; automation list --project current; settings usage; updates status; machine list; status.",
+      "Run a bb command, for anything no other tool does: pin or rename threads, automations, projects, machines, providers, terminals, plugins, settings, usage, updates and more. It runs at once. Automations are listed one project at a time, so say which project the answer covers. Look the syntax up with bb_help first, except for these: thread pin current; thread unpin current; thread unread current; thread update current --title \"New title\"; automation list --project current; settings usage; updates status; machine list; status.",
     properties: {
       command: {
         type: "string",
