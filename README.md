@@ -88,7 +88,7 @@ During a conversation, the control shows its length and cost so far. The cost is
 
 ## Privacy
 
-Your bb server connects to the provider, so API keys never reach the browser. While a conversation is open and not muted, microphone audio goes to the provider you chose. So do the titles and messages of threads you ask about, and the output of commands it runs. Audio is not stored. The transcript is kept on your bb server so that a new conversation can pick up the last twelve hours; **Forget past conversations** in the settings deletes it.
+Your bb server connects to the provider, so API keys never reach the browser. While a conversation is open and not muted, microphone audio goes to the provider you chose. So do the titles and messages of threads you ask about, and the output of commands it runs. Grok also gets up to 100 names from your projects and recent thread titles at the start of a conversation, so that it spells them right. Audio is not stored. The transcript is kept on your bb server so that a new conversation can pick up the last twelve hours; **Forget past conversations** in the settings deletes it.
 
 ## How it works
 

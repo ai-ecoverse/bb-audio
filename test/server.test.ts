@@ -406,3 +406,10 @@ test("tells the page what the call costs, and books it at the end", async () => 
     expect(await harness.behavior.callRpc("spending", null)).toMatchObject({ today: { cost: 0.01 } }),
   );
 });
+
+test("gives Grok the names it may hear, and nobody else", async () => {
+  const grok = await (await (await setup({ provider: "xai" })).call()).started();
+  expect(grok.context.vocabulary).toEqual(["Docs Site", "Project Manager", "Kernel Coordinator", "Kernel Coordinator 2"]);
+  const openai = await (await (await setup()).call()).started();
+  expect(openai.context).not.toHaveProperty("vocabulary");
+});

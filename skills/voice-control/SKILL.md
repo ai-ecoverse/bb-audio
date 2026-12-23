@@ -32,6 +32,7 @@ The control shows a conversation's length and estimated cost while it runs. The 
 
 ## Constraints
 
+- Only Grok takes a word list for its speech recognition. It gets up to 100 names from projects and recent thread titles when a conversation starts. GPT-Live and Muse have no such option; names can go into `instructions` instead.
 - Browsers allow a microphone only over https or on localhost. bb connect uses https.
 - One conversation runs per bb. Starting one elsewhere moves it there, with its history.
 - Transcripts from the last twelve hours seed the next conversation. "Forget past conversations" on the settings page deletes them all.
