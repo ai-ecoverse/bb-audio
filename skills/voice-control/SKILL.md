@@ -5,7 +5,7 @@ description: Set up or troubleshoot talking to bb with the Audio plugin, includi
 
 # Audio plugin
 
-The Audio plugin adds a microphone button to bb. Pressing it, or Option+V (Alt+V elsewhere), starts a full-duplex voice conversation; pressing it again mutes or unmutes. The X hangs up. Shortcuts can be changed in bb's keyboard settings.
+The Audio plugin adds a microphone button to bb. Pressing it, or Option+V (Alt+V elsewhere), starts a full-duplex voice conversation; pressing it again mutes or unmutes. The X hangs up. In an app with a toolbar for plugins, such as bb Vision, the button is in that toolbar instead of on the page, and holding it offers to hang up. Shortcuts can be changed in bb's keyboard settings.
 
 By voice the user can show, find, read, message, stop, archive and unarchive threads, open projects, draft new threads, and dictate into the open message box. The user's page follows along. Opening a thread by voice also gives a one-sentence update on it. Names of other threads in a message, dictation or draft become thread mentions when exactly one thread fits; otherwise they stay plain text.
 

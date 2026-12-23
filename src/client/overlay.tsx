@@ -17,6 +17,7 @@ import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
 import type { Part, UiCommand } from "../shared/protocol.ts";
+import { nativeToolbar, showInToolbar, showLevelInToolbar } from "./native-toolbar.ts";
 import { ProviderMark } from "./provider-mark.tsx";
 import { formatClock, formatCost, spendAt } from "./spend.ts";
 import { type Line, VoiceClient, type VoiceState } from "./voice-client.ts";
@@ -111,6 +112,7 @@ function useLevel(active: boolean) {
       const level = voice.level();
       shown = Math.max(level, shown * 0.88);
       ref.current?.style.setProperty("--level", shown.toFixed(3));
+      showLevelInToolbar(shown);
       const now = performance.now();
       if (voice.speaking()) lastSpoke = now;
       setSpeaking(now - lastSpoke < PAUSE_MS);
@@ -212,11 +214,16 @@ export function VoiceOverlay() {
   const shortcut = experimental_useCommandShortcut(TOGGLE_COMMAND);
   const navigate = useBbNavigate();
   const { style, ...drag } = useDraggable();
-  const live = state.phase !== "idle";
-  const { ref, speaking } = useLevel(state.phase === "live");
+  const { phase, muted } = state;
+  const live = phase !== "idle";
+  const { ref, speaking } = useLevel(phase === "live");
+  useEffect(() => showInToolbar(voice, { phase, muted }), [phase, muted]);
   const hint = shortcut === null ? "" : ` (${shortcut.label})`;
 
   if (!live) {
+    // The app has the button in its own toolbar, so only a notice is left to show.
+    const isInToolbar = nativeToolbar() !== null;
+    if (isInToolbar && state.notice === null) return null;
     return (
       <div className="fixed z-40 flex items-end gap-2" style={style} {...drag}>
         {state.notice !== null && (
@@ -243,16 +250,18 @@ export function VoiceOverlay() {
             </span>
           </div>
         )}
-        <Button
-          variant="outline"
-          size="icon"
-          className="size-11 shrink-0 touch-none rounded-full bg-background shadow-lg"
-          aria-label={`Talk to bb${hint}`}
-          aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
-          onClick={() => voice.toggle()}
-        >
-          <Icon name="AudioLines" fallback="Mic" className="size-5" aria-hidden />
-        </Button>
+        {!isInToolbar && (
+          <Button
+            variant="outline"
+            size="icon"
+            className="size-11 shrink-0 touch-none rounded-full bg-background shadow-lg"
+            aria-label={`Talk to bb${hint}`}
+            aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
+            onClick={() => voice.toggle()}
+          >
+            <Icon name="AudioLines" fallback="Mic" className="size-5" aria-hidden />
+          </Button>
+        )}
       </div>
     );
   }

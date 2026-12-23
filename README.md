@@ -60,7 +60,7 @@ Commands run as soon as you ask, without a confirmation, and with the same acces
 
 ## On your phone
 
-It works on any device that can open your bb over HTTPS, including a phone through bb connect. On a phone the control sits above the message box, and the page asks to keep the screen on during a call, because a locked phone takes the microphone away. One conversation runs at a time; starting one on a second device takes it over, with its history.
+It works on any device that can open your bb over HTTPS, including a phone through bb connect. On a phone the control sits above the message box, and the page asks to keep the screen on during a call, because a locked phone takes the microphone away. An app that shows bb and has a toolbar for plugins, such as [bb Vision](https://github.com/trieloff/bb/tree/feat/vision-pro-targets/apps/vision), gets the button there instead of on the page: tap it to talk and to mute, hold it to hang up. One conversation runs at a time; starting one on a second device takes it over, with its history.
 
 | Dark | Light |
 | --- | --- |
