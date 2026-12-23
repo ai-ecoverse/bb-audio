@@ -330,7 +330,7 @@ export const voiceTools: Record<string, VoiceTool> = {
   },
   draft_new_thread: {
     description:
-      "Open the new-thread screen with a prompt filled in. The user reviews it and presses send.",
+      "Open the new-thread screen and add a prompt to the end of its draft, keeping what is already there. The user reviews it and presses send.",
     properties: {
       prompt: { type: "string", description: `The task for the new thread, written out in full.${MARK_THREADS}` },
       project: { type: "string", description: "The project's name, when the user named one." },
