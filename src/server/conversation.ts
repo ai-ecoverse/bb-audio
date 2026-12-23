@@ -22,6 +22,11 @@ const HISTORY_AGE_MS = 12 * 60 * 60 * 1000;
 const VOCABULARY_MS = 1000;
 const UI_TIMEOUT_MS = 4000;
 const GOODBYE_TIMEOUT_MS = 8000;
+/**
+ * Tool calls run in the order they were asked for. A call that takes longer
+ * than this, such as a long bb command, lets the next one start.
+ */
+const TOOL_TURN_MS = 15_000;
 const STABLE_MS = 30_000;
 const MAX_ATTEMPTS = 4;
 /** A first connection can be dropped by the network, but a refused key stays refused. */
@@ -60,6 +65,8 @@ export interface ConversationOptions {
   onSpent(spent: Spent): void;
 }
 
+type ToolCallEvent = Extract<RealtimeEvent, { type: "tool_call" }>;
+
 const isSilent = (chunk: Uint8Array): boolean => chunk.every((byte) => byte === 0);
 
 /** One call: a page's audio on one side, a provider's realtime sessions on the other. */
@@ -89,6 +96,10 @@ export class Conversation {
   #userSpokeAt = 0;
   #news: string[] = [];
   #newsTimer: ReturnType<typeof setTimeout> | undefined;
+  /** The tool calls asked for so far, one after another. */
+  #tools: Promise<void> = Promise.resolve();
+  /** Calls waiting for their turn; the provider can still take them back. */
+  readonly #waiting = new Set<ToolCallEvent>();
 
   constructor(options: ConversationOptions) {
     this.#options = options;
@@ -344,7 +355,13 @@ export class Conversation {
         return;
       case "tool_call":
         this.#lastActive = Date.now();
-        void this.#runTool(session, event);
+        this.#rememberHeard();
+        this.#queueTool(session, event);
+        return;
+      case "tool_call_cancelled":
+        for (const waiting of this.#waiting) {
+          if (event.callId !== "" && waiting.call.id === event.callId) this.#waiting.delete(waiting);
+        }
         return;
       case "response_done":
         this.#sendSpend();
@@ -365,11 +382,33 @@ export class Conversation {
     this.#options.page.audio(chunk);
   }
 
+  /**
+   * Runs a call after the ones asked for before it, so that two messages
+   * reach a thread, and two dictations the message box, in the order spoken.
+   */
+  #queueTool(session: RealtimeSession, event: ToolCallEvent): void {
+    this.#waiting.add(event);
+    this.#tools = this.#tools.then(() => {
+      if (!this.#waiting.delete(event)) {
+        this.#options.log.info(`${event.call.name} skipped: the provider withdrew it`);
+        return;
+      }
+      if (this.#ended) return;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const turnOver = new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, TOOL_TURN_MS);
+      });
+      const run = this.#runTool(session, event).catch((error: unknown) => {
+        this.#options.log.warn(`${event.call.name} failed: ${String(error)}`);
+      });
+      return Promise.race([run, turnOver]).finally(() => clearTimeout(timer));
+    });
+  }
+
   async #runTool(
     session: RealtimeSession,
-    { call }: Extract<RealtimeEvent, { type: "tool_call" }>,
+    { call }: ToolCallEvent,
   ): Promise<void> {
-    this.#rememberHeard();
     const startedAt = Date.now();
     const outcome = await runTool(call.name, call.arguments, this.#host);
     this.#options.log.info(`${call.name} ${outcome.ok ? "done" : "failed"} in ${Date.now() - startedAt} ms`);

@@ -1,8 +1,10 @@
 import {
   experimental_useActiveComposer,
   experimental_useCommandShortcut,
+  type PluginComposerApi,
   useBbContext,
   useBbNavigate,
+  useComposers,
 } from "@get-bb/plugin-sdk/app";
 import {
   type CSSProperties,
@@ -28,6 +30,18 @@ export const TOGGLE_COMMAND = "talk";
 /** Parts as the message box takes them; it works out the places of mentions itself. */
 const pills = (parts: Part[]) =>
   parts.map((part) => (typeof part === "string" ? part : { ...part, from: 0, to: part.label.length }));
+
+/** Adds to the end of a message box, a space apart from what is already there. */
+function append(composer: PluginComposerApi, parts: Part[]): void {
+  const gap = composer.text === "" || /\s$/.test(composer.text) ? "" : " ";
+  composer.insert([gap, ...pills(parts)], { at: "end" });
+}
+
+const newThreadComposer = (composers: readonly PluginComposerApi[]) =>
+  composers.find(({ scope }) => scope.kind === "new-thread");
+
+/** How long a draft waits for the new-thread screen to open. */
+const DRAFT_WAIT_MS = 5000;
 
 const POSITION_KEY = "bb-audio:position";
 const DRAG_THRESHOLD = 6;
@@ -128,9 +142,23 @@ function useLevel(active: boolean) {
 function useVoiceUi(): void {
   const navigate = useBbNavigate();
   const composer = experimental_useActiveComposer();
+  const composers = useComposers();
   const { threadId, projectId } = useBbContext();
-  const latest = useRef({ navigate, composer });
-  latest.current = { navigate, composer };
+  const latest = useRef({ navigate, composer, composers });
+  latest.current = { navigate, composer, composers };
+  /** A draft for the new-thread screen, until that screen is open to take it. */
+  const draft = useRef<{ parts: Part[]; until: number } | null>(null);
+
+  useEffect(() => {
+    const waiting = draft.current;
+    if (waiting === null) return;
+    const target = newThreadComposer(composers);
+    if (Date.now() > waiting.until) draft.current = null;
+    else if (target !== undefined) {
+      draft.current = null;
+      append(target, waiting.parts);
+    }
+  }, [composers]);
 
   useEffect(() => voice.setView({ threadId, projectId }), [threadId, projectId]);
   useEffect(() => {
@@ -144,19 +172,22 @@ function useVoiceUi(): void {
           case "project":
             ui.navigate.toProject(command.projectId);
             return;
-          case "compose":
+          case "compose": {
+            // A draft adds to what the new-thread screen holds, so neither an
+            // earlier draft nor what the user typed there is lost.
+            const parts = command.parts ?? [command.prompt];
             ui.navigate.toCompose({
-              initialPrompt: pills(command.parts ?? [command.prompt]),
-              experimental_replacePrompt: true,
               focusPrompt: true,
               ...(command.projectId === undefined ? {} : { projectId: command.projectId }),
             });
+            const open = newThreadComposer(ui.composers);
+            if (open === undefined) draft.current = { parts, until: Date.now() + DRAFT_WAIT_MS };
+            else append(open, parts);
             return;
+          }
           case "insert": {
             if (ui.composer === null) throw new Error("No message box is open.");
-            const { text } = ui.composer;
-            const gap = text === "" || /\s$/.test(text) ? "" : " ";
-            ui.composer.insert([gap, ...pills(command.parts ?? [command.text])], { at: "end" });
+            append(ui.composer, command.parts ?? [command.text]);
             return;
           }
         }

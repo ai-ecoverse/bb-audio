@@ -112,6 +112,40 @@ test("asks instead of guessing when two titles fit, and archives only a clear ma
   await vi.waitFor(() => expect(done).toHaveBeenCalledWith({ threadId: "thr_k1" }));
 });
 
+test("runs tool calls in the order asked, even when the first takes longer", async () => {
+  const { call, done } = await setup();
+  const page = await call();
+  const session = await page.started();
+  const tell = (id: string, message: string) =>
+    toolCall("tell_thread", { thread: "project manager", message }, id);
+  // Linking the mentioned thread makes the first call look threads up once more.
+  session.push(tell("c1", "Compare it with the [[Kernel Coordinator 2]] thread."), tell("c2", "Never mind."));
+  await page.tell({ type: "ui_result", id: (await page.next("ui")).id, ok: true });
+  await page.tell({ type: "ui_result", id: (await page.next("ui", 2)).id, ok: true });
+  await vi.waitFor(() => expect(session.named("respond")).toHaveLength(2));
+  const texts = done.mock.calls.map((args) => JSON.stringify(args));
+  expect(texts[0]).toContain("Compare it with");
+  expect(texts[1]).toContain("Never mind.");
+  expect(session.named("respond").map(([id]) => id)).toEqual(["c1", "c2"]);
+});
+
+test("skips a call the provider withdraws before its turn", async () => {
+  const { call, done } = await setup();
+  const page = await call();
+  const session = await page.started();
+  session.push(toolCall("show_thread", { thread: "project manager" }, "c1"));
+  const ui = await page.next("ui");
+  session.push(toolCall("tell_thread", { thread: "project manager", message: "Go." }, "c2"));
+  session.push({ type: "tool_call_cancelled", callId: "c2" });
+  session.push(toolCall("tell_thread", { thread: "project manager", message: "Stop." }, "c3"));
+  await page.tell({ type: "ui_result", id: ui.id, ok: true });
+  await page.tell({ type: "ui_result", id: (await page.next("ui", 2)).id, ok: true });
+  await vi.waitFor(() => expect(session.named("respond")).toHaveLength(2));
+  expect(done).toHaveBeenCalledTimes(1);
+  expect(JSON.stringify(done.mock.calls[0])).toContain("Stop.");
+  expect(session.named("respond").map(([id]) => id)).toEqual(["c1", "c3"]);
+});
+
 test("sends a message, then announces when that thread finishes, once", async () => {
   const { call, done, harness } = await setup();
   const page = await call();
