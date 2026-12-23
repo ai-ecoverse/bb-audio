@@ -21,6 +21,10 @@ async function setup(settings: Record<string, unknown> = {}) {
   const provider = fakeProvider();
   const done = vi.fn(async () => ({ ok: true }));
   const decisions = vi.fn(async (): Promise<unknown> => Promise.reject(new Error("no such plugin")));
+  const spawn = vi.fn(async (args: { projectId: string; title?: string }) => ({
+    ...makeThreadResponse({ id: "thr_new", title: args.title ?? null, projectId: args.projectId }),
+    hasPendingInteraction: false,
+  }));
   const { bb, harness } = createFakePluginHost({
     pluginId: "audio",
     settings: { openaiApiKey: "sk-secret", xaiApiKey: "xai-secret", ...settings },
@@ -31,8 +35,12 @@ async function setup(settings: Record<string, unknown> = {}) {
         output: async () => ({ output: "All green." }),
         send: done,
         archive: done,
+        spawn,
       },
-      projects: { list: async () => [{ id: "proj_docs", name: "Docs Site" }] },
+      projects: {
+        list: async () => [{ id: "proj_docs", name: "Docs Site" }],
+        get: async ({ projectId }: { projectId: string }) => ({ id: projectId, name: "Docs Site" }),
+      },
       plugins: { callRpc: decisions },
     } as never,
   });
@@ -60,7 +68,7 @@ async function setup(settings: Record<string, unknown> = {}) {
     };
     return { socket, messages, audio, tell, next, started };
   }
-  return { harness, provider, done, decisions, cli, call };
+  return { harness, provider, done, decisions, spawn, cli, call };
 }
 
 const toolCall = (name: string, args: Record<string, unknown>, id = "c1") => ({
@@ -476,4 +484,50 @@ test("links threads that a message names, and leaves unclear names as text", asy
     text: "See Project Manager.",
     parts: ["See ", { kind: "thread", threadId: "thr_pm", projectId: threads[0]!.projectId, label: "Project Manager" }, "."],
   });
+});
+
+test("starts a thread at once in the named project, links names, and stays on screen", async () => {
+  const { call, spawn, harness } = await setup();
+  const page = await call({ threadId: "thr_pm", projectId: null });
+  const session = await page.started();
+  session.push(toolCall("start_thread", { prompt: "Fix the bug [[kernel coordinator 2]] found.", project: "docs site" }));
+  await vi.waitFor(() => expect(session.named("respond")).toHaveLength(1));
+  expect(spawn).toHaveBeenCalledTimes(1);
+  expect(spawn.mock.calls[0]![0]).toMatchObject({
+    projectId: "proj_docs",
+    environment: { type: "project-default" },
+    origin: "plugin",
+    originPluginId: "audio",
+    input: [{ type: "text", text: "Fix the bug @thread:thr_k2 found.", mentions: [{ resource: { threadId: "thr_k2" } }] }],
+  });
+  expect(spawn.mock.calls[0]![0]).not.toHaveProperty("title");
+  expect(answer(session)).toContain("thr_new");
+  expect(page.messages().filter((m) => m.type === "ui")).toHaveLength(0);
+  expect((await page.next("action")).label).toBe(
+    "Started a thread in Docs Site: Fix the bug Kernel Coordinator 2 found.",
+  );
+  await harness.behavior.emitThreadEvent("thread.idle", {
+    thread: makeThreadResponse({ id: "thr_new", title: "Fix the bug" }),
+    lastAssistantText: "Fixed.",
+  });
+  expect(session.named("inject")[0]).toEqual([expect.stringContaining("Fixed."), "when_idle"]);
+});
+
+test("starts a thread in the project on screen, and asks when there is none", async () => {
+  const { call, spawn } = await setup();
+  const page = await call({ threadId: null, projectId: "proj_docs" as never });
+  const session = await page.started();
+  session.push(toolCall("start_thread", { prompt: "Write the changelog.", title: "Changelog" }));
+  await vi.waitFor(() => expect(spawn).toHaveBeenCalledTimes(1));
+  expect(spawn.mock.calls[0]![0]).toMatchObject({ projectId: "proj_docs", title: "Changelog" });
+
+  const other = await call();
+  const quiet = await other.started(1);
+  quiet.push(toolCall("start_thread", { prompt: "Write the changelog." }, "c2"));
+  await vi.waitFor(() => expect(quiet.named("respond")).toHaveLength(1));
+  expect(answer(quiet)).toMatch(/Ask the user which project/);
+  quiet.push(toolCall("start_thread", { prompt: "Go.", project: "nonexistent zebra" }, "c3"));
+  await vi.waitFor(() => expect(quiet.named("respond")).toHaveLength(2));
+  expect(answer(quiet, 1)).toMatch(/No project matches/);
+  expect(spawn).toHaveBeenCalledTimes(1);
 });

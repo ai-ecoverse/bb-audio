@@ -42,7 +42,7 @@ While a call is open, the control shows the last few lines of the conversation, 
 
 Ask for a thread or a project by the name you would use, and the window opens it. The voice finds threads by their spoken title, prefers the ones you used recently when two titles fit about equally well, and asks which one you mean when it cannot tell. Before it archives or stops a thread whose name differs from what you said, it asks you to confirm. "This thread" and "it" mean the one on screen.
 
-Ask it to start something new and it opens the new-thread screen with the prompt filled in; you review it and press send.
+Ask it to start a thread, kick something off or have an agent do something, and it starts the thread at once in the project you named, or the one on screen, with that project's defaults. Your screen stays where it is, and you hear when the new thread finishes. Say "draft" instead and it opens the new-thread screen with the prompt filled in; you review it and press send.
 
 ## Dictation
 
