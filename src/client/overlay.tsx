@@ -16,13 +16,17 @@ import {
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
-import type { UiCommand } from "../shared/protocol.ts";
+import type { Part, UiCommand } from "../shared/protocol.ts";
 import { ProviderMark } from "./provider-mark.tsx";
 import { formatClock, formatCost, spendAt } from "./spend.ts";
 import { type Line, VoiceClient, type VoiceState } from "./voice-client.ts";
 
 export const voice = new VoiceClient();
 export const TOGGLE_COMMAND = "talk";
+
+/** Parts as the message box takes them; it works out the places of mentions itself. */
+const pills = (parts: Part[]) =>
+  parts.map((part) => (typeof part === "string" ? part : { ...part, from: 0, to: part.label.length }));
 
 const POSITION_KEY = "bb-audio:position";
 const DRAG_THRESHOLD = 6;
@@ -140,7 +144,7 @@ function useVoiceUi(): void {
             return;
           case "compose":
             ui.navigate.toCompose({
-              initialPrompt: command.prompt,
+              initialPrompt: pills(command.parts ?? [command.prompt]),
               experimental_replacePrompt: true,
               focusPrompt: true,
               ...(command.projectId === undefined ? {} : { projectId: command.projectId }),
@@ -150,7 +154,7 @@ function useVoiceUi(): void {
             if (ui.composer === null) throw new Error("No message box is open.");
             const { text } = ui.composer;
             const gap = text === "" || /\s$/.test(text) ? "" : " ";
-            ui.composer.insert(gap + command.text, { at: "end" });
+            ui.composer.insert([gap, ...pills(command.parts ?? [command.text])], { at: "end" });
             return;
           }
         }

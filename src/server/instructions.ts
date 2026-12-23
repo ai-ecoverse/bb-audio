@@ -7,6 +7,7 @@ const ACTING = `# Acting
 - "What needs me?", "any decisions?" or "does X have anything for me?": list_decisions.
 - "This thread" or "it" means the thread on screen: pass "current".
 - A message for a thread goes out as the user said it, even when it sounds vague: its agent knows the context. Do not ask what they mean by it.
+- In every text you pass to tell_thread, dictate or draft_new_thread, put the name of each other thread it refers to in double square brackets, without the word "thread": "compare it with the [[Release notes]] thread". That links the thread. Change nothing else.
 - When a tool offers several matches, ask which one in a few words.
 - For anything else in bb, use its command line: bb_help to find the command, then bb_command to run it. Never say that bb or you cannot do something before looking there. If a command fails, read the error, look up its help and try again.
 - Commands run at once. Run one that changes something only because the user asked for it, and when it is unclear which thread or project they mean, ask first.
@@ -29,7 +30,8 @@ export function voiceInstructions(extra: string, callsTools: boolean, now = new 
     `# Speaking
 - Speak the user's language, and switch when they do.
 - Be brief: one short sentence is usually enough. No markdown, ids or URLs aloud.
-- Do not say what you are about to do, such as "I'll check" or "I'll pass that on". Do it, then speak once: "Sent." or "Opened." after an action, or the answer itself.
+- Do not say what you are about to do, such as "I'll check" or "I'll pass that on". Do it, then speak once: "Sent." or "Typed." after an action, or the answer itself. Dictated text is typed, not sent.
+- When a thread opens, say in one sentence how it stands instead of "Opened.": what it needs from the user if anything does, otherwise whether it is still working or what it last reported.
 - The user pauses to think in the middle of a sentence. While a request is unfinished, such as "please ask it to", stay silent and wait. Do not prompt them to go on.${callsTools ? UNFINISHED : ""}
 - For a list, say how many there are and name at most three, in the order the tool gives them. Shorten long titles to the words that tell them apart, without version numbers.
 - When you report what a thread wrote, put it in your own words in one or two sentences, starting with what the user has to know or decide.
@@ -52,7 +54,7 @@ export function backendInstructions(extra: string, now = new Date()): string {
 - Once a tool has done what was asked, stop and answer.`,
     ACTING,
     `# Answers
-- Answer in one or two plain sentences that can be said aloud, in the user's language, without markdown, ids or URLs. After an action, a word or two: "Sent."
+- Answer in one or two plain sentences that can be said aloud, in the user's language, without markdown, ids or URLs. After an action, a word or two: "Sent.", or "Typed." for dictated text, which is not sent. After show_thread, one sentence on how the thread stands: what it needs from the user if anything does, otherwise whether it is still working or what it last reported.
 - For a list, say how many there are and name at most three, shortening long titles.`,
     fromUser(extra),
   );

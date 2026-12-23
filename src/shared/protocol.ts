@@ -28,12 +28,21 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
 ]);
 export type ClientMessage = z.infer<typeof clientMessageSchema>;
 
-/** What the server asks the page that is talking to do. */
+/** A thread that a text points at; bb shows it as a link with the thread's title. */
+export interface ThreadMention {
+  kind: "thread";
+  threadId: string;
+  projectId: string;
+  label: string;
+}
+export type Part = string | ThreadMention;
+
+/** What the server asks the page that is talking to do. The plain text is for pages opened before `parts` existed. */
 export type UiCommand =
   | { kind: "thread"; threadId: string }
   | { kind: "project"; projectId: string }
-  | { kind: "compose"; prompt: string; projectId?: string }
-  | { kind: "insert"; text: string };
+  | { kind: "compose"; prompt: string; parts?: Part[]; projectId?: string }
+  | { kind: "insert"; text: string; parts?: Part[] };
 
 export type EndReason = "user" | "idle" | "replaced" | "error" | "reload";
 
