@@ -38,7 +38,7 @@
     "build": "bb plugin build ."
   },
   "dependencies": {
-    "@ai-ecoverse/pi-audio": "1.28.0",
+    "@ai-ecoverse/pi-audio": "1.29.0",
     "@earendil-works/chord": "1.11.0",
     "@earendil-works/pi-ai": "1.11.0",
     "@earendil-works/pi-durable": "1.11.0",
