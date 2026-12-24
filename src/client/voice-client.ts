@@ -1,5 +1,5 @@
 import type { ProviderId } from "../server/providers.ts";
-import type { ClientMessage, ServerMessage, UiCommand, View } from "../shared/protocol.ts";
+import type { ClientMessage, ServerMessage, Subject, UiCommand, View } from "../shared/protocol.ts";
 import { type Microphone, openAudioContext, openMicrophone, Speaker } from "./audio.ts";
 
 const BASE = "/api/v1/plugins/audio/http";
@@ -14,15 +14,30 @@ export interface Line {
   ok?: boolean;
 }
 
+/** An answer the voice gave for the user, and until when on this page's clock it can be taken back. */
+export interface GivenAnswer {
+  id: string;
+  entryId: string;
+  label: string;
+  to: string;
+  undoUntil: number;
+}
+
 export interface VoiceState {
   phase: Phase;
   muted: boolean;
+  /** The user has said something, or a tool runs, and no answer has come yet. */
+  thinking: boolean;
+  /** When the call ends unless somebody speaks, on this page's clock. */
+  hangsUpAt: number | null;
+  subject: Subject | null;
+  answers: readonly GivenAnswer[];
   provider: { id: ProviderId; name: string } | null;
   /** What the call has cost at a moment on this page's clock, and what each minute adds. */
-  spend: { cost: number; seconds: number; perMinute: number; at: number } | null;
+  spend: { cost: number; seconds: number; perMinute: number; weekBefore: number | null; at: number } | null;
   lines: readonly Line[];
   /** Why the last conversation ended or did not start, until dismissed. */
-  notice: { text: string; settings: boolean } | null;
+  notice: { text: string; settings: boolean; failed: boolean } | null;
 }
 
 export interface VoiceUi {
@@ -41,12 +56,26 @@ const browserDevices: VoiceDevices = {
   openSocket: (url) => new WebSocket(url),
 };
 
-const IDLE: VoiceState = { phase: "idle", muted: false, provider: null, spend: null, lines: [], notice: null };
-const MAX_LINES = 6;
+const IDLE: VoiceState = {
+  phase: "idle",
+  muted: false,
+  thinking: false,
+  hangsUpAt: null,
+  subject: null,
+  answers: [],
+  provider: null,
+  spend: null,
+  lines: [],
+  notice: null,
+};
+const MAX_LINES = 200;
+/** Not everything the user says gets an answer. */
+const THINKING_MS = 5000;
 
-function explain(error: unknown): string {
+function explain(error: unknown, inApp: boolean): string {
   if (error instanceof DOMException && error.name === "NotAllowedError") {
-    return "bb is not allowed to use the microphone. Allow it in your browser, then try again.";
+    const place = inApp ? "this device's settings" : "your browser";
+    return `bb is not allowed to use the microphone. Allow it in ${place}, then try again.`;
   }
   if (error instanceof DOMException && error.name === "NotFoundError") return "No microphone was found.";
   return error instanceof Error ? error.message : String(error);
@@ -60,6 +89,7 @@ export class VoiceClient {
   #view: View = { threadId: null, projectId: null };
   #ui: VoiceUi | null = null;
   #call: Call | null = null;
+  #showsCards = false;
 
   constructor(devices: VoiceDevices = browserDevices) {
     this.#devices = devices;
@@ -75,8 +105,33 @@ export class VoiceClient {
   level(): number {
     return this.#call?.level() ?? 0;
   }
+  /** How loud each side is, from 0 to 1. */
+  levels(): { input: number; output: number } {
+    return this.#call?.levels() ?? { input: 0, output: 0 };
+  }
   speaking(): boolean {
     return (this.#call?.speaker.remaining() ?? 0) > 0;
+  }
+
+  /** Whether an app shows the conversation, with the card it is about. */
+  setShowsCards(showsCards: boolean): void {
+    this.#showsCards = showsCards;
+  }
+
+  sendText(text: string): boolean {
+    const words = text.trim();
+    if (words === "" || this.#state.phase !== "live") return false;
+    this.#call?.send({ type: "text", text: words });
+    return true;
+  }
+
+  undo(answerId: string): void {
+    this.#call?.send({ type: "undo", answerId });
+  }
+
+  /** Lets the voice know what the user did about an entry on the screen. */
+  noteAnswer(entryId: string, label: string, isUndone: boolean): void {
+    this.#call?.send({ type: "answered", entryId, label: label.slice(0, 200), isUndone });
   }
 
   setUi(ui: VoiceUi | null): void {
@@ -109,6 +164,8 @@ export class VoiceClient {
     this.#set({ ...IDLE, phase: "connecting" });
     const call = new Call(this.#devices, {
       view: () => this.#view,
+      showsCards: this.#showsCards,
+      state: () => this.#state,
       ui: (command) => {
         if (this.#ui === null) throw new Error("The page is not ready.");
         this.#ui.run(command);
@@ -149,6 +206,8 @@ export class VoiceClient {
 
 interface CallHost {
   view(): View;
+  showsCards: boolean;
+  state(): VoiceState;
   ui(command: UiCommand): void;
   set(change: Partial<VoiceState>): void;
   line(line: Line, append: boolean): void;
@@ -168,6 +227,8 @@ class Call {
   #closed = false;
   #retries = 0;
   #actions = 0;
+  #isWorking = false;
+  #thinking: ReturnType<typeof setTimeout> | undefined;
 
   constructor(devices: VoiceDevices, host: CallHost) {
     this.#devices = devices;
@@ -177,7 +238,12 @@ class Call {
   }
 
   level(): number {
-    return this.speaker.level() || (this.#muted ? 0 : this.#micPeak);
+    const { input, output } = this.levels();
+    return output || input;
+  }
+
+  levels(): { input: number; output: number } {
+    return { input: this.#muted ? 0 : this.#micPeak, output: this.speaker.level() };
   }
 
   async open(): Promise<void> {
@@ -192,7 +258,7 @@ class Call {
         },
       );
     } catch (error) {
-      this.#finish({ text: explain(error), settings: false });
+      this.#finish({ text: explain(error, this.#host.showsCards), settings: false, failed: true });
       return;
     }
     if (this.#closed) {
@@ -225,7 +291,9 @@ class Call {
     const socket = this.#devices.openSocket(url.href);
     socket.binaryType = "arraybuffer";
     this.#socket = socket;
-    socket.onopen = () => this.send({ type: "start", view: this.#host.view() });
+    const { showsCards } = this.#host;
+    socket.onopen = () =>
+      this.send({ type: "start", view: this.#host.view(), ...(showsCards ? { showsCards } : {}) });
     socket.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
       if (typeof data === "string") this.#receive(JSON.parse(data) as ServerMessage);
       else this.speaker.play(data);
@@ -233,7 +301,7 @@ class Call {
     socket.onclose = () => {
       if (this.#closed || this.#socket !== socket) return;
       if (this.#retries >= MAX_RETRIES) {
-        this.#finish({ text: "The connection to bb was lost.", settings: false });
+        this.#finish({ text: "The connection to bb was lost.", settings: false, failed: true });
         return;
       }
       this.#host.set({ phase: "reconnecting" });
@@ -254,14 +322,16 @@ class Call {
         this.#host.set({ phase: "reconnecting" });
         return;
       case "spend": {
-        const { cost, seconds, perMinute } = message;
-        this.#host.set({ spend: { cost, seconds, perMinute, at: performance.now() } });
+        const { cost, seconds, perMinute, weekBefore } = message;
+        this.#host.set({ spend: { cost, seconds, perMinute, weekBefore, at: performance.now() } });
         return;
       }
       case "item":
         this.speaker.setItem(message.itemId);
+        this.#think(false);
         return;
       case "flush": {
+        this.#think(false);
         const heard = this.speaker.flush();
         if (heard !== null) this.send({ type: "heard", ...heard });
         return;
@@ -270,8 +340,29 @@ class Call {
         const { role, itemId, text, final } = message;
         const line = { id: `${role}:${itemId}`, role, text };
         this.#host.line(line, role === "agent" && !final);
+        this.#think(role === "user" && final);
         return;
       }
+      case "working":
+        this.#isWorking = message.isWorking;
+        this.#think(message.isWorking);
+        return;
+      case "quiet":
+        this.#host.set({ hangsUpAt: performance.now() + message.hangsUpInMs });
+        return;
+      case "subject":
+        this.#host.set({ subject: message.subject });
+        return;
+      case "answer": {
+        const { id, entryId, label, to, undoMs } = message;
+        const now = performance.now();
+        const open = this.#host.state().answers.filter(({ undoUntil }) => undoUntil > now);
+        this.#host.set({ answers: [...open, { id, entryId, label, to, undoUntil: now + undoMs }] });
+        return;
+      }
+      case "answer_undone":
+        this.#host.set({ answers: this.#host.state().answers.filter(({ id }) => id !== message.id) });
+        return;
       case "action":
         this.#actions += 1;
         this.#host.line(
@@ -285,6 +376,17 @@ class Call {
       case "ended":
         this.#ended(message);
         return;
+    }
+  }
+
+  /** Whoever speaks also breaks the silence. */
+  #think(isThinking: boolean): void {
+    clearTimeout(this.#thinking);
+    const thinking = isThinking || this.#isWorking;
+    const state = this.#host.state();
+    if (state.thinking !== thinking || state.hangsUpAt !== null) this.#host.set({ thinking, hangsUpAt: null });
+    if (thinking && !this.#isWorking) {
+      this.#thinking = setTimeout(() => this.#host.set({ thinking: false }), THINKING_MS);
     }
   }
 
@@ -310,7 +412,7 @@ class Call {
       error: message ?? "The voice service failed.",
     };
     const text = texts[reason];
-    const notice = text === null ? null : { text, settings: needsSettings === true };
+    const notice = text === null ? null : { text, settings: needsSettings === true, failed: reason === "error" };
     this.#microphone?.setMuted(true);
     // Let the goodbye finish.
     setTimeout(() => this.#finish(notice), reason === "user" ? this.speaker.remaining() * 1000 : 0);
@@ -319,6 +421,7 @@ class Call {
   #finish(notice: VoiceState["notice"]): void {
     if (this.#closed) return;
     this.#closed = true;
+    clearTimeout(this.#thinking);
     this.#microphone?.close();
     this.#socket?.close(1000);
     void this.#wakeLock?.release().catch(() => undefined);

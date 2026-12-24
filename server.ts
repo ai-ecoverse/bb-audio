@@ -12,11 +12,12 @@ import {
   registerProviders,
   PROVIDERS,
 } from "./src/server/providers.ts";
+import { Queue } from "./src/server/queue.ts";
 import { openSpending } from "./src/server/spending.ts";
 import { titleOf } from "./src/server/threads.ts";
 import { sampleResponder, type Voice, voicesOf } from "./src/server/voices.ts";
 import { MICROPHONE_WORKLET } from "./src/shared/microphone-worklet.ts";
-import { clientMessageSchema, type ServerMessage, SPENDING_CHANNEL } from "./src/shared/protocol.ts";
+import { clientMessageSchema, type ServerMessage, SPENDING_CHANNEL, type View } from "./src/shared/protocol.ts";
 
 const providerId = z.enum(PROVIDERS);
 const voiceChoice = z.object({ provider: providerId, voice: z.string().min(1).max(200) }).strict();
@@ -25,10 +26,11 @@ const spent = z.object({ seconds: z.number(), cost: z.number() });
 export const rpcContract = defineRpcContract({
   forget: { input: z.null(), output: z.object({ ok: z.literal(true) }) },
   voices: {
-    experimental_description: "A provider's voices, and the one that is chosen.",
-    input: z.object({ provider: providerId }).strict(),
+    experimental_description: "A provider's voices, and the one that is chosen. Without a provider, those of the one in use.",
+    input: z.object({ provider: providerId.optional() }).strict(),
     output: z.object({
       provider: z.string(),
+      providerId,
       chosen: z.string(),
       voices: z.array(z.object({ id: z.string(), name: z.string(), language: z.string().nullable() })),
     }),
@@ -43,6 +45,7 @@ export const rpcContract = defineRpcContract({
     input: z.null(),
     output: z.object({
       today: spent,
+      week: spent,
       month: spent,
       total: spent,
       providers: z.array(spent.extend({ name: z.string() })),
@@ -113,10 +116,18 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
       return keys[provider]?.trim() ?? "";
     };
 
-    async function converse(page: Page, view: { threadId: string | null; projectId: string | null }) {
+    async function converse(page: Page, view: View, showsCards: boolean) {
       const values = await settings.get();
       const provider = providers[values.provider as ProviderId];
-      const [apiKey, voice] = await Promise.all([keyOf(provider.id), chosenVoice(provider.id)]);
+      const [apiKey, voice, queue, weekBefore] = await Promise.all([
+        keyOf(provider.id),
+        chosenVoice(provider.id),
+        Queue.open(bb.sdk),
+        spending.summary().then(
+          ({ week }) => week.cost,
+          () => null,
+        ),
+      ]);
       if (apiKey === "") {
         page.send({
           type: "ended",
@@ -137,12 +148,18 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
         connect,
         apiKey,
         voice,
-        instructions: voiceInstructions(values.instructions, provider.callsTools),
-        backendInstructions: backendInstructions(values.instructions),
+        instructions: voiceInstructions(values.instructions, {
+          callsTools: provider.callsTools,
+          hasQueue: queue !== null,
+        }),
+        backendInstructions: backendInstructions(values.instructions, queue !== null),
         memory,
         runCli: runCli ?? bbCli(bb.server.loopbackBaseUrl),
         idleMs: values.idleMinutes * 60_000,
         view,
+        queue,
+        showsCards,
+        weekBefore,
         onSpent: (paid) => void pay(provider.id, paid),
         onEnd: () => {
           if (current === conversation) current = undefined;
@@ -191,6 +208,7 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
               },
             },
             parsed.data.view,
+            parsed.data.showsCards,
           );
           if (gone) void conversation?.end("user");
         },
@@ -230,11 +248,15 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
     });
 
     bb.rpc.register(rpcContract, {
-      voices: async ({ provider }) => ({
-        provider: providers[provider].name,
-        chosen: await chosenVoice(provider),
-        voices: voicesOf(providers[provider]),
-      }),
+      voices: async ({ provider }) => {
+        const id = provider ?? ((await settings.get()).provider as ProviderId);
+        return {
+          provider: providers[id].name,
+          providerId: id,
+          chosen: await chosenVoice(id),
+          voices: voicesOf(providers[id]),
+        };
+      },
       setVoice: async ({ provider, voice }) => {
         if (findVoice(provider, voice) === undefined) throw new Error("There is no such voice.");
         await bb.storage.kv.set(`voice.${provider}`, voice);

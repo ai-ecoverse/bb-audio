@@ -22,6 +22,7 @@ test("adds up days, months and providers", async () => {
   expect(changed).toHaveBeenCalledTimes(3);
   expect(await spending.summary()).toEqual({
     today: { seconds: 70, cost: 3.5 },
+    week: { seconds: 70, cost: 3.5 },
     month: { seconds: 130, cost: 5.5 },
     total: { seconds: 190, cost: 6.5 },
     providers: [
@@ -32,8 +33,19 @@ test("adds up days, months and providers", async () => {
   });
 });
 
+test("a week begins on Monday, also across a month", async () => {
+  const day = { openai: { seconds: 60, cost: 1 } };
+  const ledger = { "2026-11-29": day, "2026-11-30": day, "2026-12-01": day, "2026-12-07": day };
+  const spending = openSpending({ get: async () => ledger } as never, vi.fn());
+  const weekOf = async (date: number, month = 11) => (await spending.summary(new Date(2026, month, date))).week.cost;
+  expect(await weekOf(2)).toBe(2);
+  expect(await weekOf(6)).toBe(2);
+  expect(await weekOf(7)).toBe(1);
+  expect(await weekOf(29, 10)).toBe(1);
+});
+
 test("counts on between figures from the server, and writes them short", () => {
-  const spend = { cost: 0.1, seconds: 60, perMinute: 0.05, at: 1000 };
+  const spend = { cost: 0.1, seconds: 60, perMinute: 0.05, weekBefore: null, at: 1000 };
   const later = spendAt(spend, 121_000);
   expect(later.seconds).toBe(180);
   expect(later.cost).toBeCloseTo(0.2);
