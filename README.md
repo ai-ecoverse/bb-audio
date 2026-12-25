@@ -13,7 +13,7 @@ Talk to [bb](https://getbb.app) the way you would talk to a colleague. bb-audio 
 
 When you open a thread by voice, it says in a sentence how that thread stands and what it needs from you. Other threads you name in a message or dictation become links.
 
-When a thread you messaged by voice finishes, the voice tells you what it wrote, in a sentence or two. Decision cards are read from the Decisions plugin when it is installed; otherwise the voice knows only which threads wait for an answer.
+When a thread you messaged by voice finishes, the voice tells you what it wrote, in a sentence or two. Decision cards are read from the Decisions plugin when it is installed; otherwise the voice knows only which threads wait for an answer. A version of that plugin with an answer queue lets the voice go through everything that waits, one by one, and answer it for you. Each answer goes out after five seconds, and "undo" takes it back until then. It never takes a key or password by voice.
 
 ## Install
 
@@ -60,7 +60,7 @@ Commands run as soon as you ask, without a confirmation, and with the same acces
 
 ## On your phone
 
-It works on any device that can open your bb over HTTPS, including a phone through bb connect. On a phone the control sits above the message box, and the page asks to keep the screen on during a call, because a locked phone takes the microphone away. An app that shows bb and has a toolbar for plugins, such as [bb Vision](https://github.com/trieloff/bb/tree/feat/vision-pro-targets/apps/vision), gets the button there instead of on the page: tap it to talk and to mute, hold it to hang up. One conversation runs at a time; starting one on a second device takes it over, with its history.
+It works on any device that can open your bb over HTTPS, including a phone through bb connect. On a phone the control sits above the message box, and the page asks to keep the screen on during a call, because a locked phone takes the microphone away. An app that shows bb and has a toolbar for plugins, such as [bb Vision](https://github.com/trieloff/bb/tree/feat/vision-pro-targets/apps/vision), gets the button there instead of on the page: tap it to talk and to mute, hold it to hang up. An app can also show the whole call itself, with captions, price and controls; see [docs/native-app.md](docs/native-app.md). One conversation runs at a time; starting one on a second device takes it over, with its history.
 
 | Dark | Light |
 | --- | --- |

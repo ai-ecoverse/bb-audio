@@ -5,11 +5,13 @@ description: Set up or troubleshoot talking to bb with the Audio plugin, includi
 
 # Audio plugin
 
-The Audio plugin adds a microphone button to bb. Pressing it, or Option+V (Alt+V elsewhere), starts a full-duplex voice conversation; pressing it again mutes or unmutes. The X hangs up. In an app with a toolbar for plugins, such as bb Vision, the button is in that toolbar instead of on the page, and holding it offers to hang up. Shortcuts can be changed in bb's keyboard settings.
+The Audio plugin adds a microphone button to bb. Pressing it, or Option+V (Alt+V elsewhere), starts a full-duplex voice conversation; pressing it again mutes or unmutes. The X hangs up. In an app with a toolbar for plugins, such as bb Vision, the button is in that toolbar instead of on the page, and holding it offers to hang up. An app that shows the call itself replaces the page's control; `docs/native-app.md` in the plugin's repository describes the interface. Shortcuts can be changed in bb's keyboard settings.
 
 By voice the user can show, find, read, message, stop, archive and unarchive threads, open projects, start new threads, draft new threads for review, and dictate into the open message box. The user's page follows along. Opening a thread by voice also gives a one-sentence update on it. Names of other threads in a message, dictation, new thread or draft become thread mentions when exactly one thread fits; otherwise they stay plain text.
 
 Starting a thread needs no confirmation: "start a thread", "kick off" or "have an agent do" something creates it at once in the project the user named, or the one on screen, with that project's default agent, model and environment. The screen stays where it is, and the voice says when the new thread finishes. When no project is named or on screen it asks which one. Saying "draft" or "prepare" instead fills in the new-thread screen for the user to send.
+
+With a version of the Decisions plugin that has an answer queue, the voice goes through what waits for the user one by one, in the plugin's order, and answers for them: options, own words, permissions, plans, next steps and loose ends. An answer goes out after five seconds; "undo" takes it back until then. Without the queue it reads what waits and passes answers on as messages. It never takes keys or passwords: the thread or the app has a form for them. Several questions at once have to be answered on the screen.
 
 For everything else the voice runs `bb` commands, without asking for confirmation. It refuses those that print a credential: `bb access pair`, `bb plugin token` and `bb connect machine-code`. `bb plugin logs audio` shows which tool ran and for how long, but not its arguments.
 
@@ -23,14 +25,14 @@ Change them in Settings → Installed plugins → Audio, or with `bb plugin conf
 
 The voice is chosen below that form, where Listen plays a sample. Each provider keeps its own choice, and a new one starts with the next conversation. From the command line, with the input in a JSON file:
 
-- `bb plugin rpc call audio voices --input-file <path>` with `{"provider":"openai"}` lists the voices and the chosen one
+- `bb plugin rpc call audio voices --input-file <path>` with `{"provider":"openai"}` lists the voices and the chosen one; `{}` means the provider in use
 - `bb plugin rpc call audio setVoice --input-file <path>` with `{"provider":"openai","voice":"marin"}` chooses one
 
 `openaiApiKey`, `xaiApiKey` and `metaApiKey` are secrets. Ask the user to enter them in the settings page. Do not put a key on a command line or ask for it in chat.
 
 ## Spending
 
-The control shows a conversation's length and estimated cost while it runs. The settings page shows today, this month and the total, including voice samples; `bb plugin rpc call audio spending` prints the same. These are worked out from list prices, so the provider's bill can differ.
+The control shows a conversation's length and estimated cost while it runs. The settings page shows today, this month and the total, including voice samples; `bb plugin rpc call audio spending` prints the same and this week. These are worked out from list prices, so the provider's bill can differ.
 
 ## Constraints
 

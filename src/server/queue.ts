@@ -1,0 +1,297 @@
+import type { BbPluginApi } from "@get-bb/plugin-sdk";
+import { z } from "zod";
+import { excerpt } from "./threads.ts";
+
+type Sdk = BbPluginApi["sdk"];
+
+const PLUGIN = "decisions";
+const HOLD_SECONDS = 5;
+const OPEN_MS = 3000;
+
+const entrySchema = z.object({
+  id: z.string(),
+  kind: z.enum(["stuck", "failed", "question", "secret", "approval", "plan", "ready", "loose"]),
+  threadId: z.string(),
+  title: z.string(),
+  coordinator: z.object({ threadId: z.string(), title: z.string() }).nullable(),
+  text: z.string(),
+  short: z.string().nullable(),
+  detail: z.string().nullable(),
+  options: z.array(z.object({ value: z.string(), label: z.string(), description: z.string().nullable() })),
+  recommended: z.string().nullable(),
+  multiSelect: z.boolean(),
+  allowsText: z.boolean(),
+  waiting: z.number(),
+  questions: z.array(z.unknown()).nullable(),
+});
+export type Entry = z.output<typeof entrySchema>;
+type Kind = Entry["kind"];
+
+const listSchema = z.object({ entries: z.array(z.unknown()) });
+const receiptSchema = z.object({
+  ok: z.boolean(),
+  reason: z.string().optional(),
+  answerId: z.string().optional(),
+  sendsAt: z.number().optional(),
+});
+
+export const ACTIONS = [
+  "answer",
+  "run",
+  "done",
+  "handBack",
+  "retry",
+  "continue",
+  "ask",
+  "allow",
+  "allowAlways",
+  "deny",
+  "decline",
+] as const;
+export type Action = (typeof ACTIONS)[number];
+
+export interface Reply {
+  action: Action;
+  values?: string[];
+  text?: string;
+}
+
+export interface GivenAnswer {
+  id: string;
+  entryId: string;
+  label: string;
+  to: string;
+  undoMs: number;
+}
+
+const isKnown = (entry: Entry | undefined): entry is Entry => entry !== undefined;
+
+export class Queue {
+  readonly #sdk: Sdk;
+  #order: string[] = [];
+  #current: string | null = null;
+  #last: GivenAnswer | undefined;
+
+  constructor(sdk: Sdk) {
+    this.#sdk = sdk;
+  }
+
+  static async open(sdk: Sdk): Promise<Queue | null> {
+    const queue = new Queue(sdk);
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), OPEN_MS);
+    });
+    const opened = queue.entries().then(
+      () => queue,
+      () => null,
+    );
+    return Promise.race([opened, late]).finally(() => clearTimeout(timer));
+  }
+
+  get current(): string | null {
+    return this.#current;
+  }
+
+  get last(): GivenAnswer | undefined {
+    return this.#last;
+  }
+
+  focus(entry: Entry | undefined): void {
+    this.#current = entry?.id ?? null;
+  }
+
+  async entries(): Promise<Entry[]> {
+    const { entries } = await this.#sdk.plugins.callRpc({
+      pluginId: PLUGIN,
+      method: "listQueue",
+      input: {},
+      outputSchema: listSchema,
+    });
+    return entries.map((entry) => entrySchema.safeParse(entry).data).filter(isKnown);
+  }
+
+  remember(entries: Entry[]): void {
+    this.#order = entries.map(({ id }) => id);
+  }
+
+  after(id: string | null, entries: Entry[]): Entry | undefined {
+    const later = this.#order.slice(id === null ? 0 : this.#order.indexOf(id) + 1);
+    const next = later.map((known) => entries.find((entry) => entry.id === known)).find(isKnown);
+    return next ?? entries.find((entry) => entry.id !== id);
+  }
+
+  async answer(entry: Entry, reply: Reply): Promise<GivenAnswer> {
+    const { ok, reason, answerId, sendsAt } = await this.#sdk.plugins.callRpc({
+      pluginId: PLUGIN,
+      method: "answerQueue",
+      input: { entryId: entry.id, holdSeconds: HOLD_SECONDS, ...reply },
+      outputSchema: receiptSchema,
+    });
+    if (!ok) throw new Error(reason ?? "bb did not take the answer.");
+    const given = {
+      id: answerId ?? "",
+      entryId: entry.id,
+      label: labelOf(entry, reply),
+      to: nameOf(entry),
+      undoMs: answerId === undefined ? 0 : Math.max(0, (sendsAt ?? 0) - Date.now()),
+    };
+    this.#last = given;
+    return given;
+  }
+
+  async takeBack(answerId: string): Promise<void> {
+    const { ok, reason } = await this.#sdk.plugins.callRpc({
+      pluginId: PLUGIN,
+      method: "undoAnswer",
+      input: { answerId },
+      outputSchema: receiptSchema,
+    });
+    if (!ok) throw new Error(reason ?? "The answer is already out.");
+    if (this.#last?.id === answerId) this.#last = undefined;
+  }
+}
+
+export const nameOf = ({ coordinator, title }: Entry): string => {
+  const name = coordinator?.title ?? title;
+  return name.replace(/\s+coordinator$/i, "") || name;
+};
+
+export const belongsTo = (entry: Entry, threadId: string): boolean =>
+  entry.threadId === threadId || entry.coordinator?.threadId === threadId;
+
+const hasSeveral = ({ questions }: Entry): boolean => (questions?.length ?? 0) > 1;
+
+function actionsOf(entry: Entry): Action[] {
+  const offered = entry.options.map(({ value }) => value);
+  const accepted = ACTIONS.filter((action) => offered.includes(action));
+  switch (entry.kind) {
+    case "question":
+      return hasSeveral(entry) ? [] : ["answer"];
+    case "secret":
+      return ["decline"];
+    case "approval":
+    case "plan":
+      return accepted;
+    case "ready":
+      return ["run", "handBack", "ask"];
+    case "loose":
+      return ["done", "handBack"];
+    case "stuck":
+      return ["ask", "continue"];
+    case "failed":
+      return ["retry", "done", "ask"];
+  }
+}
+
+const HEADLINES: Record<Kind, string> = {
+  question: "asks",
+  secret: "needs a key or password",
+  approval: "asks before it does something",
+  plan: "has a plan to approve",
+  ready: "could start this step",
+  loose: "leaves this for the user to do",
+  stuck: "stands still",
+  failed: "failed",
+};
+
+export const NO_SECRETS =
+  "Keys and passwords are never taken by voice. Tell the user so: the card on their screen has a place to enter it. They can also go on without it (action decline).";
+const ON_SCREEN = "It has several questions at once, which the user has to answer on the screen. Tell them so.";
+
+export function describeEntry(entry: Entry, limit = 1500): string {
+  const { kind, text, detail, options, recommended, waiting } = entry;
+  const suggested = options.find(({ value }) => value === recommended);
+  const choices = options.map(({ label, description }) =>
+    description === null ? label : `${label} (${excerpt(description, 120)})`,
+  );
+  const actions = actionsOf(entry);
+  return [
+    `[${entry.id}] ${nameOf(entry)} ${HEADLINES[kind]}: ${excerpt(text, limit)}`,
+    detail === null ? "" : `Details: ${excerpt(detail, limit)}`,
+    kind === "question" && choices.length > 0
+      ? `Options${entry.multiSelect ? ", several can be chosen" : ""}: ${choices.join("; ")}.`
+      : "",
+    suggested === undefined ? "" : `Suggested: ${suggested.label}.`,
+    kind === "question" && entry.allowsText ? "The user can also answer in their own words." : "",
+    waiting === 0 ? "" : waiting === 1 ? "1 worker waits for it." : `${waiting} workers wait for it.`,
+    kind === "secret" ? NO_SECRETS : hasSeveral(entry) ? ON_SCREEN : "",
+    actions.length === 0 ? "" : `Actions: ${actions.join(", ")}.`,
+  ]
+    .filter(Boolean)
+    .join(" ");
+}
+
+const LISTED = 8;
+
+export function describeQueue(entries: Entry[]): string {
+  if (entries.length === 0) return "Nothing waits for the user.";
+  const shown = entries.slice(0, LISTED);
+  const count = entries.length === 1 ? "1 thing waits" : `${entries.length} things wait`;
+  const some = entries.length > LISTED ? `, the first ${LISTED} are` : "";
+  return `${count} for the user, the most urgent first${some}:\n${shown.map((entry) => describeEntry(entry, 500)).join("\n\n")}`;
+}
+
+const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+
+export function replyTo(entry: Entry, action: string, choice: string, text: string): Reply {
+  if (entry.kind === "secret" && action !== "decline") throw new Error(NO_SECRETS);
+  if (hasSeveral(entry)) throw new Error(ON_SCREEN);
+  const allowed = actionsOf(entry);
+  const known = allowed.find((name) => name === action);
+  if (known === undefined) {
+    throw new Error(
+      allowed.length === 0
+        ? "This can only be answered in the thread itself."
+        : `That does not fit here. Possible actions: ${allowed.join(", ")}.`,
+    );
+  }
+  const words = text.trim();
+  if (known === "answer") return answerTo(entry, choice, words);
+  if (known === "ask" && words === "") throw new Error("The message is empty. Ask the user what to say.");
+  const takesText = known === "ask" || (known === "deny" && entry.kind === "plan");
+  return takesText && words !== "" ? { action: known, text: words } : { action: known };
+}
+
+function answerTo(entry: Entry, choice: string, text: string): Reply {
+  const whole = entry.options.find(({ value, label }) => same(value, choice) || same(label, choice));
+  const spoken = whole === undefined ? choice.split("\n").filter((line) => line.trim() !== "") : [choice];
+  const values = spoken.map((name) => {
+    const option = entry.options.find(({ value, label }) => same(value, name) || same(label, name));
+    if (option === undefined) {
+      const labels = entry.options.map(({ label }) => label).join("; ");
+      throw new Error(`There is no option "${name.trim()}". The options are: ${labels}.`);
+    }
+    return option.value;
+  });
+  if (values.length > 1 && !entry.multiSelect) throw new Error("Only one option can be chosen. Ask the user which.");
+  if (values.length > 0) return { action: "answer", values };
+  if (text === "") throw new Error("The answer is empty. Ask the user what to answer.");
+  if (!entry.allowsText) throw new Error("Only one of the options is an answer here.");
+  return { action: "answer", text };
+}
+
+const LABELS: Record<Exclude<Action, "answer">, string> = {
+  run: "Run it",
+  done: "Done",
+  handBack: "Handed back",
+  retry: "Try again",
+  continue: "Go on",
+  ask: "Asked",
+  allow: "Allowed",
+  allowAlways: "Always allowed",
+  deny: "Not allowed",
+  decline: "Go on without it",
+};
+const MAX_LABEL = 60;
+const shorten = (text: string): string => (text.length > MAX_LABEL ? `${text.slice(0, MAX_LABEL - 1)}…` : text);
+
+function labelOf(entry: Entry, { action, values = [], text }: Reply): string {
+  const chosen = entry.options.filter(({ value }) => values.includes(value)).map(({ label }) => label);
+  if (chosen.length > 0) return shorten(chosen.join(", "));
+  if (action === "deny" && entry.kind === "plan") return "Change the plan";
+  if (action === "allow" && entry.kind === "plan") return "Start the plan";
+  if (action === "run" && entry.short !== null) return entry.short;
+  if (text !== undefined) return shorten(text);
+  return action === "answer" ? "Answered" : LABELS[action];
+}

@@ -12,6 +12,8 @@ import { SAMPLE_RATE } from "../shared/sample-rate.ts";
 import type { RunCli } from "./commands.ts";
 import type { Memory } from "./memory.ts";
 import type { Connect, VoiceProvider } from "./providers.ts";
+import type { Queue } from "./queue.ts";
+import { noteScreenAnswer, takeBack } from "./queue-tools.ts";
 import type { Spent } from "./spending.ts";
 import { excerpt } from "./threads.ts";
 import { runTool, toolDefinitions, type ToolHost } from "./tools.ts";
@@ -22,6 +24,8 @@ const HISTORY_AGE_MS = 12 * 60 * 60 * 1000;
 const VOCABULARY_MS = 1000;
 const UI_TIMEOUT_MS = 4000;
 const GOODBYE_TIMEOUT_MS = 8000;
+/** After this much silence the page says when the call ends. */
+const QUIET_MS = 60_000;
 /**
  * Tool calls run in the order they were asked for. A call that takes longer
  * than this, such as a long bb command, lets the next one start.
@@ -61,6 +65,10 @@ export interface ConversationOptions {
   idleMs: number;
   retryMs?: number;
   view: View;
+  queue: Queue | null;
+  showsCards: boolean;
+  /** What this week's earlier calls cost, or null if that is not known. */
+  weekBefore: number | null;
   onEnd(): void;
   onSpent(spent: Spent): void;
 }
@@ -98,6 +106,7 @@ export class Conversation {
   #newsTimer: ReturnType<typeof setTimeout> | undefined;
   /** The tool calls asked for so far, one after another. */
   #tools: Promise<void> = Promise.resolve();
+  #running = 0;
   /** Calls waiting for their turn; the provider can still take them back. */
   readonly #waiting = new Set<ToolCallEvent>();
 
@@ -114,10 +123,19 @@ export class Conversation {
       hangUp: () => {
         this.#goodbye ??= setTimeout(() => void this.end("user"), GOODBYE_TIMEOUT_MS);
       },
+      queue: options.queue,
+      showsCards: options.showsCards,
+      about: (subject) => options.page.send({ type: "subject", subject }),
+      answered: (answer) => options.page.send({ type: "answer", ...answer }),
+      takenBack: (id) => options.page.send({ type: "answer_undone", id }),
     };
     this.#idleTimer = setInterval(
       () => {
-        if (Date.now() - this.#lastActive >= options.idleMs) void this.end("idle");
+        const quietMs = Date.now() - this.#lastActive;
+        if (quietMs >= options.idleMs) void this.end("idle");
+        else if (this.#started && quietMs >= Math.min(QUIET_MS, options.idleMs / 2)) {
+          options.page.send({ type: "quiet", hangsUpInMs: options.idleMs - quietMs });
+        }
       },
       Math.min(15_000, options.idleMs),
     );
@@ -172,9 +190,50 @@ export class Conversation {
       case "ui_result":
         this.#pendingUi.get(message.id)?.(message.ok ? null : (message.detail ?? "The page refused."));
         return;
+      case "text":
+        this.#typed(message.text);
+        return;
+      case "undo":
+        void this.#undo(message.answerId);
+        return;
+      case "answered":
+        void this.#answeredOnScreen(message);
+        return;
       case "stop":
         void this.end("user");
         return;
+    }
+  }
+
+  #typed(text: string): void {
+    if (!this.#started || this.#ended) return;
+    this.#lastActive = Date.now();
+    this.#rememberHeard();
+    this.#options.page.send({ type: "transcript", role: "user", itemId: `typed-${randomUUID()}`, text, final: true });
+    this.#options.memory.add("user", text);
+    this.#attempt(() => this.#session?.sendText(text));
+  }
+
+  async #undo(answerId: string): Promise<void> {
+    const { queue, page, log } = this.#options;
+    if (queue === null) return;
+    try {
+      await takeBack(this.#host, queue, answerId);
+      this.#note('The user took back that answer on the screen. It waits again. Say only "Taken back."');
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error);
+      log.warn(`an answer could not be taken back: ${reason}`);
+      page.send({ type: "action", label: `Not taken back: ${reason}`, ok: false });
+    }
+  }
+
+  async #answeredOnScreen(answer: { entryId: string; label: string; isUndone: boolean }): Promise<void> {
+    const { queue, log } = this.#options;
+    if (queue === null) return;
+    try {
+      this.#note(await noteScreenAnswer(this.#host, queue, answer));
+    } catch (error) {
+      log.warn(`the queue could not be read: ${String(error)}`);
     }
   }
 
@@ -201,6 +260,13 @@ export class Conversation {
     }
     this.#newsTimer = undefined;
     const text = `News from bb, not from the user: ${this.#news.splice(0).join("\n\n")}\n\nTell the user now what this is about and what it says, in your own words, in one or two short sentences. Start with what they have to know or decide.`;
+    this.#note(text);
+  }
+
+  /** Has the voice react to something the user did not say. */
+  #note(text: string): void {
+    if (!this.#started || this.#ended) return;
+    this.#lastActive = Date.now();
     this.#attempt(() => {
       if (this.#options.provider.speaksVerbatim) this.#session?.sendText(text);
       else this.#session?.inject(text, "when_idle");
@@ -247,7 +313,7 @@ export class Conversation {
     const context = {
       instructions,
       voice,
-      tools: toolDefinitions,
+      tools: toolDefinitions(this.#options.queue),
       history,
       ...(vocabulary === undefined ? {} : { vocabulary }),
     };
@@ -310,6 +376,7 @@ export class Conversation {
       cost: this.#cost + (seconds * perInputMinute + outputSeconds * perOutputMinute) / 60,
       seconds: this.#seconds + seconds,
       perMinute: perInputMinute,
+      weekBefore: this.#options.weekBefore,
     });
   }
 
@@ -410,7 +477,8 @@ export class Conversation {
     { call }: ToolCallEvent,
   ): Promise<void> {
     const startedAt = Date.now();
-    const outcome = await runTool(call.name, call.arguments, this.#host);
+    this.#setWorking(1);
+    const outcome = await runTool(call.name, call.arguments, this.#host).finally(() => this.#setWorking(-1));
     this.#options.log.info(`${call.name} ${outcome.ok ? "done" : "failed"} in ${Date.now() - startedAt} ms`);
     this.#lastActive = Date.now();
     if (outcome.label !== undefined) {
@@ -428,6 +496,13 @@ export class Conversation {
         timestamp: Date.now(),
       }),
     );
+  }
+
+  #setWorking(change: 1 | -1): void {
+    const was = this.#running > 0;
+    this.#running += change;
+    const isWorking = this.#running > 0;
+    if (isWorking !== was) this.#options.page.send({ type: "working", isWorking });
   }
 
   #ui(command: UiCommand): Promise<void> {

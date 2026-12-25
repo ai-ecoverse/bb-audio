@@ -13,6 +13,7 @@ Marketplace: self-service listing via the `bb-plugin` topic and `vX.Y.Z` tags. `
 | `src/server/` | The realtime `Conversation` (a pi-audio session), voice tools, the `bb` command runner, provider and voice lists, spending, memory. |
 | `src/client/` | Microphone control overlay, settings page, audio capture and playback, WebSocket client. |
 | `src/shared/` | Protocol and audio constants used by both sides. |
+| `docs/native-app.md` | The interface for an app that shows the call itself. Keep it in step with `src/client/native-voice.ts`. |
 | `skills/voice-control/` | The skill agents load for setup and troubleshooting. |
 | `test/` | vitest with fake providers and a fake CLI. Tests never touch the network and need no keys. |
 

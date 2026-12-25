@@ -5,6 +5,7 @@ import {
   useBbContext,
   useBbNavigate,
   useComposers,
+  useRpc,
 } from "@get-bb/plugin-sdk/app";
 import {
   type CSSProperties,
@@ -18,8 +19,10 @@ import {
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { cn } from "@/lib/utils";
+import type { rpcContract } from "../../server.ts";
 import type { Part, UiCommand } from "../shared/protocol.ts";
 import { nativeToolbar, showInToolbar, showLevelInToolbar } from "./native-toolbar.ts";
+import { nativeVoice, showInApp } from "./native-voice.ts";
 import { ProviderMark } from "./provider-mark.tsx";
 import { formatClock, formatCost, spendAt } from "./spend.ts";
 import { type Line, VoiceClient, type VoiceState } from "./voice-client.ts";
@@ -197,6 +200,28 @@ function useVoiceUi(): void {
   }, []);
 }
 
+/** Hands the conversation to an app that shows it itself. */
+function useNativeVoice(): boolean {
+  const rpc = useRpc<typeof rpcContract>();
+  const navigate = useBbNavigate();
+  const latest = useRef({ rpc, navigate });
+  latest.current = { rpc, navigate };
+  const [app] = useState(nativeVoice);
+  useEffect(() => {
+    if (app === null) return;
+    return showInApp(voice, app, {
+      voices: () => latest.current.rpc.call("voices", {}),
+      async setVoice(id) {
+        const { rpc } = latest.current;
+        const { providerId } = await rpc.call("voices", {});
+        await rpc.call("setVoice", { provider: providerId, voice: id });
+      },
+      openSettings: () => latest.current.navigate.experimental_toSettings(),
+    });
+  }, [app]);
+  return app !== null;
+}
+
 function statusText(state: VoiceState, speaking: boolean): string {
   if (state.phase === "connecting") return "Connecting…";
   if (state.phase === "reconnecting") return "Reconnecting…";
@@ -241,16 +266,22 @@ function Spend({ spend }: { spend: NonNullable<VoiceState["spend"]> }) {
 
 export function VoiceOverlay() {
   useVoiceUi();
+  const isInApp = useNativeVoice();
   const state = useSyncExternalStore(voice.subscribe, voice.state);
   const shortcut = experimental_useCommandShortcut(TOGGLE_COMMAND);
   const navigate = useBbNavigate();
   const { style, ...drag } = useDraggable();
   const { phase, muted } = state;
   const live = phase !== "idle";
-  const { ref, speaking } = useLevel(phase === "live");
-  useEffect(() => showInToolbar(voice, { phase, muted }), [phase, muted]);
+  const { ref, speaking } = useLevel(phase === "live" && !isInApp);
+  useEffect(() => {
+    // An app that shows the call has its own controls for it.
+    if (isInApp && live) return;
+    return showInToolbar(voice, { phase, muted });
+  }, [phase, muted, isInApp, live]);
   const hint = shortcut === null ? "" : ` (${shortcut.label})`;
 
+  if (isInApp) return null;
   if (!live) {
     // The app has the button in its own toolbar, so only a notice is left to show.
     const isInToolbar = nativeToolbar() !== null;

@@ -1,6 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { Tool } from "@earendil-works/pi-ai";
-import type { UiCommand, View } from "../shared/protocol.ts";
+import type { Subject, UiCommand, View } from "../shared/protocol.ts";
 import {
   commandGroups,
   printsCredential,
@@ -11,6 +11,8 @@ import {
 } from "./commands.ts";
 import { decisionsFor, listDecisions } from "./decisions.ts";
 import { linkThreads, MARK_THREADS, messageInput } from "./mentions.ts";
+import type { GivenAnswer, Queue } from "./queue.ts";
+import { listQueue, queueTools } from "./queue-tools.ts";
 import { mostRelevant } from "./relevance.ts";
 import {
   excerpt,
@@ -38,6 +40,14 @@ export interface ToolHost {
   watch(threadId: string): void;
   /** Hang up once the model has said goodbye. */
   hangUp(): void;
+  /** Null where the Decisions plugin has no queue, or is not there. */
+  queue: Queue | null;
+  /** The page's app shows the card of what is being talked about. */
+  showsCards: boolean;
+  /** What the conversation is about from now on. */
+  about(subject: Subject | null): void;
+  answered(answer: GivenAnswer): void;
+  takenBack(answerId: string): void;
 }
 
 export interface Outcome {
@@ -48,7 +58,7 @@ export interface Outcome {
   ok: boolean;
 }
 
-interface VoiceTool {
+export interface VoiceTool {
   description: string;
   properties: Record<string, { type: string; description: string; enum?: string[] }>;
   required: string[];
@@ -115,6 +125,7 @@ async function withThread(
       `The closest thread is ${describe(lookup.found)}, but the name differs. Ask the user to confirm, then call again with its id.`,
     );
   }
+  host.about({ threadId: lookup.found.id, entryId: null });
   return work(lookup.found);
 }
 
@@ -225,13 +236,18 @@ export const voiceTools: Record<string, VoiceTool> = {
     properties: { thread: { ...THREAD, description: `${THREAD.description} Leave out for all threads.` } },
     required: [],
     run(args, host) {
+      const { queue } = host;
       if (!args.thread?.trim()) {
+        if (queue !== null) return listQueue(host, queue, null);
         return listDecisions(host.sdk).then((all) => ({ text: decisionsFor(all, null), ok: true }));
       }
       return withThread(
         args,
         host,
-        async (thread) => ({ text: decisionsFor(await listDecisions(host.sdk), thread.id), ok: true }),
+        async (thread) =>
+          queue === null
+            ? { text: decisionsFor(await listDecisions(host.sdk), thread.id), ok: true }
+            : listQueue(host, queue, thread.id),
         { guess: true },
       );
     },
@@ -481,21 +497,26 @@ export const voiceTools: Record<string, VoiceTool> = {
   },
 };
 
-export const toolDefinitions: Tool[] = Object.entries(voiceTools).map(
-  ([name, { description, properties, required }]) =>
-    ({
-      name,
-      description,
-      parameters: { type: "object", properties, required, additionalProperties: false },
-    }) as unknown as Tool,
-);
+const toolsWith = (queue: Queue | null): Record<string, VoiceTool> =>
+  queue === null ? voiceTools : { ...voiceTools, ...queueTools(queue) };
+
+export const toolDefinitions = (queue: Queue | null): Tool[] =>
+  Object.entries(toolsWith(queue)).map(
+    ([name, { description, properties, required }]) =>
+      ({
+        name,
+        description,
+        parameters: { type: "object", properties, required, additionalProperties: false },
+      }) as unknown as Tool,
+  );
 
 export async function runTool(
   name: string,
   args: Record<string, unknown>,
   host: ToolHost,
 ): Promise<Outcome> {
-  const tool = Object.hasOwn(voiceTools, name) ? voiceTools[name] : undefined;
+  const tools = toolsWith(host.queue);
+  const tool = Object.hasOwn(tools, name) ? tools[name] : undefined;
   if (tool === undefined) return failed(`There is no tool named ${name}.`);
   const texts: Record<string, string> = {};
   for (const [key, value] of Object.entries(args)) if (typeof value === "string") texts[key] = value;

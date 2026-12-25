@@ -186,9 +186,30 @@ test("says why a conversation cannot start", async () => {
   const { client, call } = setup();
   const socket = await call();
   socket.server({ type: "ended", reason: "error", message: "Add your key", needsSettings: true, cost: 0 });
-  await vi.waitFor(() => expect(client.state().notice).toEqual({ text: "Add your key", settings: true }));
+  await vi.waitFor(() => expect(client.state().notice).toEqual({ text: "Add your key", settings: true, failed: true }));
   client.dismiss();
   expect(client.state().notice).toBeNull();
+});
+
+test("knows whether an answer is on its way, and when a silent call ends", async () => {
+  const { client, call } = setup();
+  const socket = await call();
+  vi.useFakeTimers();
+  const heard = { type: "transcript", role: "user", itemId: "1", text: "What needs me?", final: true } as const;
+  socket.server(heard);
+  expect(client.state().thinking).toBe(true);
+  vi.advanceTimersByTime(5000);
+  expect(client.state().thinking).toBe(false);
+  socket.server({ type: "working", isWorking: true });
+  vi.advanceTimersByTime(20_000);
+  expect(client.state().thinking).toBe(true);
+  socket.server({ type: "working", isWorking: false });
+  expect(client.state().thinking).toBe(false);
+  socket.server({ type: "quiet", hangsUpInMs: 240_000 });
+  expect(client.state().hangsUpAt).toBeCloseTo(performance.now() + 240_000, -2);
+  socket.server({ type: "item", itemId: "2" });
+  expect(client.state().hangsUpAt).toBeNull();
+  client.stop();
 });
 
 test("the speaker plays without gaps and reports how much was heard", () => {

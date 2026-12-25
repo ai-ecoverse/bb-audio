@@ -11,7 +11,7 @@ export const viewSchema = z.object({
 export type View = z.infer<typeof viewSchema>;
 
 export const clientMessageSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("start"), view: viewSchema }),
+  z.object({ type: z.literal("start"), view: viewSchema, showsCards: z.boolean().default(false) }),
   z.object({ type: z.literal("view"), view: viewSchema }),
   z.object({
     type: z.literal("heard"),
@@ -24,9 +24,23 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
     ok: z.boolean(),
     detail: z.string().max(500).optional(),
   }),
+  z.object({ type: z.literal("text"), text: z.string().trim().min(1).max(4000) }),
+  z.object({ type: z.literal("undo"), answerId: z.string().min(1) }),
+  z.object({
+    type: z.literal("answered"),
+    entryId: z.string().min(1),
+    label: z.string().max(200),
+    isUndone: z.boolean(),
+  }),
   z.object({ type: z.literal("stop") }),
 ]);
-export type ClientMessage = z.infer<typeof clientMessageSchema>;
+export type ClientMessage = z.input<typeof clientMessageSchema>;
+
+/** What the voice speaks about: a thread, or one of the things that wait in it. */
+export interface Subject {
+  threadId: string;
+  entryId: string | null;
+}
 
 /** A thread that a text points at; bb shows it as a link with the thread's title. */
 export interface ThreadMention {
@@ -49,8 +63,16 @@ export type EndReason = "user" | "idle" | "replaced" | "error" | "reload";
 export type ServerMessage =
   | { type: "ready"; provider: string; providerId: ProviderId; model: string; voice: string }
   | { type: "reconnecting" }
-  /** What the call has cost so far, an estimate until it ends, and what each further minute adds. */
-  | { type: "spend"; cost: number; seconds: number; perMinute: number }
+  /** What the call has cost so far, an estimate until it ends, and what each further minute adds. weekBefore is what this week's earlier calls cost. */
+  | { type: "spend"; cost: number; seconds: number; perMinute: number; weekBefore: number | null }
+  /** A tool runs, so an answer takes a moment. */
+  | { type: "working"; isWorking: boolean }
+  /** Nobody has spoken for a while. */
+  | { type: "quiet"; hangsUpInMs: number }
+  | { type: "subject"; subject: Subject | null }
+  /** Given by voice, and can be taken back for undoMs. */
+  | { type: "answer"; id: string; entryId: string; label: string; to: string; undoMs: number }
+  | { type: "answer_undone"; id: string }
   /** The binary messages that follow belong to this item. */
   | { type: "item"; itemId: string }
   | { type: "flush" }

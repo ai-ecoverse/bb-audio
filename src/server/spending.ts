@@ -17,8 +17,15 @@ const plus = (a: Spent, b: Spent): Spent => ({ seconds: a.seconds + b.seconds, c
 export const dayOf = (date: Date): string =>
   [date.getFullYear(), date.getMonth() + 1, date.getDate()].map((part) => String(part).padStart(2, "0")).join("-");
 
+function mondayOf(date: Date): string {
+  const daysSince = (date.getDay() + 6) % 7;
+  return dayOf(new Date(date.getFullYear(), date.getMonth(), date.getDate() - daysSince));
+}
+
 export interface Summary {
   today: Spent;
+  /** Since Monday. */
+  week: Spent;
   month: Spent;
   total: Spent;
   /** This month by provider, the most expensive first. */
@@ -47,13 +54,15 @@ export function openSpending(kv: BbPluginApi["storage"]["kv"], onChange: () => v
     },
     async summary(now = new Date()) {
       const today = dayOf(now);
+      const monday = mondayOf(now);
       const month = today.slice(0, 7);
-      const result: Summary = { today: none(), month: none(), total: none(), providers: [] };
+      const result: Summary = { today: none(), week: none(), month: none(), total: none(), providers: [] };
       const providers = new Map<ProviderId, Spent>();
       for (const [day, paid] of Object.entries(await read())) {
         for (const [id, spent] of Object.entries(paid) as Array<[ProviderId, Spent]>) {
           result.total = plus(result.total, spent);
           if (day === today) result.today = plus(result.today, spent);
+          if (day >= monday && day <= today) result.week = plus(result.week, spent);
           if (!day.startsWith(month)) continue;
           result.month = plus(result.month, spent);
           providers.set(id, plus(providers.get(id) ?? none(), spent));
