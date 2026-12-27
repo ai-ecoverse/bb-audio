@@ -14,6 +14,14 @@ function devices(response: Response) {
       played.push(data as unknown as number[]);
       return { duration: 0, getChannelData: () => data };
     },
+    createGain: () => ({
+      gain: {
+        cancelScheduledValues: () => undefined,
+        setValueAtTime: () => undefined,
+        linearRampToValueAtTime: () => undefined,
+      },
+      connect: () => undefined,
+    }),
     createBufferSource: () => ({ connect: () => undefined, start: () => undefined, onended: null }),
   };
   return { played, context, openAudioContext: () => context as never, fetch: vi.fn(async () => response) };

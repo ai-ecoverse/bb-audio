@@ -26,7 +26,12 @@ function setup() {
     onopen: () => undefined,
     onmessage: (_event: { data: string }) => undefined,
   };
-  const context = { currentTime: 0, resume: async () => undefined, close: async () => undefined };
+  const context = {
+    currentTime: 0,
+    resume: async () => undefined,
+    close: async () => undefined,
+    createGain: () => ({ connect: () => undefined }),
+  };
   const voice = new VoiceClient({
     openAudioContext: () => context as unknown as AudioContext,
     openMicrophone: async (_context, _url, onBlock) => {
