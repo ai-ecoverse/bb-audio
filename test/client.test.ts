@@ -4,13 +4,39 @@ import { Speaker, type SpeakerContext } from "../src/client/audio.ts";
 import { VoiceClient } from "../src/client/voice-client.ts";
 import type { ServerMessage } from "../src/shared/protocol.ts";
 
+/** Its loudness at any time, as the events scheduled for it make it. */
+class FakeGain {
+  #events: Array<{ at: number; to: number; isRamp: boolean }> = [];
+  value = 1;
+  cancelScheduledValues(at: number) {
+    this.#events = this.#events.filter((event) => event.at < at);
+  }
+  setValueAtTime(to: number, at: number) {
+    this.#add({ at, to, isRamp: false });
+  }
+  linearRampToValueAtTime(to: number, at: number) {
+    this.#add({ at, to, isRamp: true });
+  }
+  #add(event: { at: number; to: number; isRamp: boolean }) {
+    this.#events = [...this.#events, event].sort((a, b) => a.at - b.at);
+  }
+  at(time: number): number {
+    const before = this.#events.filter((event) => event.at <= time).at(-1) ?? { at: 0, to: 1 };
+    const next = this.#events.find((event) => event.at > time);
+    if (next?.isRamp !== true) return before.to;
+    return before.to + ((next.to - before.to) * (time - before.at)) / (next.at - before.at);
+  }
+}
+
 function fakeContext() {
+  const gain = new FakeGain();
   const sources: Array<{ onended: (() => void) | null; stopped: boolean; at: number }> = [];
   const context = {
     currentTime: 0,
     destination: {},
     resume: async () => undefined,
     close: vi.fn(async () => undefined),
+    createGain: () => ({ gain, connect: () => undefined }),
     createBuffer: (_channels: number, length: number, rate: number) => ({
       duration: length / rate,
       getChannelData: () => new Float32Array(length),
@@ -32,7 +58,7 @@ function fakeContext() {
       return source;
     },
   };
-  return { context, sources };
+  return { context, sources, gain };
 }
 
 class FakeSocket {
@@ -176,6 +202,20 @@ test("reconnects after a dropped connection without asking for the microphone ag
   expect(client.state()).toMatchObject({ phase: "idle", notice: { settings: false } });
 });
 
+test("a goodbye is heard to its end, and nothing connects again", async () => {
+  const { client, call } = setup();
+  const socket = await call();
+  vi.useFakeTimers();
+  socket.server({ type: "item", itemId: "1" });
+  socket.onmessage?.({ data: new Int16Array(24_000).buffer } as MessageEvent<ArrayBuffer>);
+  socket.server({ type: "ended", reason: "user", cost: 0 });
+  socket.drop();
+  expect(client.state().phase).toBe("live");
+  vi.advanceTimersByTime(60_000);
+  expect(FakeSocket.all).toHaveLength(1);
+  expect(client.state()).toMatchObject({ phase: "idle", notice: null });
+});
+
 test("says why a conversation cannot start", async () => {
   const denied = setup(async () => {
     throw new DOMException("denied", "NotAllowedError");
@@ -214,28 +254,71 @@ test("knows whether an answer is on its way, and when a silent call ends", async
 
 const block = () => new Int16Array(2400).fill(16_384).buffer;
 
-test("the speaker keeps more in reserve after a gap, and less again later", () => {
-  const { context, sources } = fakeContext();
-  const speaker = new Speaker(context as unknown as SpeakerContext);
-  speaker.setItem("a");
-  speaker.play(block());
-  expect(sources[0]!.at).toBeCloseTo(0.2);
-  context.currentTime = 0.45;
-  speaker.play(block());
-  expect(sources[1]!.at).toBeCloseTo(0.45 + 0.35);
-  expect(speaker.takeGaps()).toEqual({ count: 1, ms: 500, reserveMs: 350 });
-  expect(speaker.takeGaps()).toBeNull();
-  context.currentTime = 3;
-  speaker.play(block());
-  expect(sources[2]!.at).toBeCloseTo(3.8);
-  speaker.takeGaps();
-  for (let reply = 0; reply < 20; reply += 1) {
-    context.currentTime += 5;
-    speaker.setItem(`later ${reply}`);
+/** Blocks of 100 ms, each as many seconds late. */
+function reply(
+  speaker: Speaker,
+  { context, sources }: ReturnType<typeof fakeContext>,
+  from: number,
+  delays: number[],
+): number[] {
+  const before = sources.length;
+  speaker.setItem(`reply ${from}`);
+  delays.forEach((delay, turn) => {
+    context.currentTime = from + turn * 0.1 + delay;
     speaker.play(block());
-  }
-  expect(sources.at(-1)!.at - context.currentTime).toBeCloseTo(0.2);
+  });
+  return sources.slice(before).map(({ at }) => Number((at - from).toFixed(3)));
+}
+
+test("the speaker keeps as much in reserve as it takes", () => {
+  const fake = fakeContext();
+  const speaker = new Speaker(fake.context as unknown as SpeakerContext, 0.4);
+  expect(reply(speaker, fake, 10, [0, 0.1, 0.3, 0])).toEqual([0.4, 0.5, 0.6, 0.7]);
   expect(speaker.takeGaps()).toBeNull();
+  reply(speaker, fake, 20, [0]);
+  expect(speaker.reserve).toBeCloseTo(0.38);
+  for (let turn = 3; turn < 20; turn += 1) reply(speaker, fake, turn * 10, [0]);
+  expect(speaker.reserve).toBe(0.2);
+});
+
+test("the speaker goes on soon after a gap, and has more in reserve from then on", () => {
+  const fake = fakeContext();
+  const speaker = new Speaker(fake.context as unknown as SpeakerContext, 0.2);
+  expect(reply(speaker, fake, 10, [0, 0, 0.6, 0.6])).toEqual([0.2, 0.3, 0.9, 1]);
+  expect(speaker.takeGaps()).toEqual({ count: 1, ms: 500, reserveMs: 710 });
+  expect(speaker.takeGaps()).toBeNull();
+  expect(reply(speaker, fake, 20, [0])).toEqual([0.71]);
+});
+
+test("a pause in the middle of a reply is no gap", () => {
+  const fake = fakeContext();
+  const speaker = new Speaker(fake.context as unknown as SpeakerContext, 0.3);
+  expect(reply(speaker, fake, 10, [0, 0, 4, 4])).toEqual([0.3, 0.4, 4.5, 4.6]);
+  expect(speaker.takeGaps()).toBeNull();
+  reply(speaker, fake, 20, [0]);
+  expect(speaker.reserve).toBeCloseTo(0.27);
+});
+
+test("a block that comes at the last moment is not cut short", () => {
+  const fake = fakeContext();
+  const speaker = new Speaker(fake.context as unknown as SpeakerContext, 0.2);
+  expect(reply(speaker, fake, 10, [0, 0.19])).toEqual([0.2, 0.39]);
+  expect(speaker.takeGaps()?.count).toBe(1);
+});
+
+test("sound never begins or ends all at once", () => {
+  const fake = fakeContext();
+  const { gain, context } = fake;
+  const speaker = new Speaker(context as unknown as SpeakerContext, 0.2);
+  reply(speaker, fake, 10, [0, 0, 0.6]);
+  expect([10.2, 10.4, 10.9, 11].map((time) => Math.round(gain.at(time) * 100) / 100)).toEqual([0, 0, 0, 0]);
+  expect(gain.at(10.204)).toBeCloseTo(0.5);
+  for (const time of [10.21, 10.299, 10.3, 10.301, 10.39, 10.95]) expect(gain.at(time)).toBe(1);
+  expect(gain.at(10.396)).toBeCloseTo(0.5);
+  context.currentTime = 10.95;
+  speaker.flush();
+  expect(gain.at(10.954)).toBeCloseTo(0.5);
+  expect(gain.at(10.96)).toBe(0);
 });
 
 test("a reply that was interrupted leaves no gap", () => {
@@ -259,8 +342,8 @@ test("the speaker plays without gaps and reports how much was heard", () => {
   speaker.play(second);
   speaker.setItem("b");
   speaker.play(second);
-  expect(sources.map(({ at }) => at)).toEqual([0.2, 1.2, 2.2]);
-  context.currentTime = 1.7;
+  expect(sources.map(({ at }) => at)).toEqual([0.3, 1.3, 2.3]);
+  context.currentTime = 1.8;
   sources[0]!.onended!();
   expect(speaker.level()).toBeCloseTo(0.5);
   expect(speaker.remaining()).toBeCloseTo(1.5);

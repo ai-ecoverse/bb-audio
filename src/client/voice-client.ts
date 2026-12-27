@@ -214,6 +214,25 @@ interface CallHost {
   ended(notice: VoiceState["notice"]): void;
 }
 
+const RESERVE_KEY = "bb-audio:reserve";
+
+/** How much silence a reply needed here last time, in seconds. */
+function keptReserve(): number | undefined {
+  try {
+    return Number(localStorage.getItem(RESERVE_KEY)) || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+function keepReserve(seconds: number): void {
+  try {
+    localStorage.setItem(RESERVE_KEY, seconds.toFixed(3));
+  } catch {
+    // Without storage the next conversation starts from the usual.
+  }
+}
+
 class Call {
   readonly speaker: Speaker;
   readonly #devices: VoiceDevices;
@@ -225,6 +244,8 @@ class Call {
   #micPeak = 0;
   #muted = false;
   #closed = false;
+  /** Whether the conversation is over, and only its goodbye is still to be heard. */
+  #isEnding = false;
   #retries = 0;
   #actions = 0;
   #isWorking = false;
@@ -234,7 +255,7 @@ class Call {
     this.#devices = devices;
     this.#host = host;
     this.#context = devices.openAudioContext();
-    this.speaker = new Speaker(this.#context);
+    this.speaker = new Speaker(this.#context, keptReserve());
   }
 
   level(): number {
@@ -306,7 +327,7 @@ class Call {
       else this.speaker.play(data);
     };
     socket.onclose = () => {
-      if (this.#closed || this.#socket !== socket) return;
+      if (this.#closed || this.#isEnding || this.#socket !== socket) return;
       if (this.#retries >= MAX_RETRIES) {
         this.#finish({ text: "The connection to bb was lost.", settings: false, failed: true });
         return;
@@ -422,6 +443,7 @@ class Call {
     const text = texts[reason];
     const notice = text === null ? null : { text, settings: needsSettings === true, failed: reason === "error" };
     this.#microphone?.setMuted(true);
+    this.#isEnding = true;
     // Let the goodbye finish.
     setTimeout(() => this.#finish(notice), reason === "user" ? this.speaker.remaining() * 1000 : 0);
   }
@@ -429,6 +451,7 @@ class Call {
   #finish(notice: VoiceState["notice"]): void {
     if (this.#closed) return;
     this.#closed = true;
+    keepReserve(this.speaker.reserve);
     clearTimeout(this.#thinking);
     this.#microphone?.close();
     this.#socket?.close(1000);

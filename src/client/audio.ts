@@ -54,17 +54,24 @@ export async function openMicrophone(
 /** The part of an AudioContext the speaker needs, so tests can stand in for it. */
 export type SpeakerContext = Pick<
   AudioContext,
-  "currentTime" | "destination" | "createBuffer" | "createBufferSource"
+  "currentTime" | "destination" | "createBuffer" | "createBufferSource" | "createGain"
 >;
 
 /**
- * Kept in reserve, so that uneven delays leave no gaps. GPT-Live sends 100 ms at
- * a time and no faster than it speaks, so nothing ever adds to what a reply began with.
+ * Silence a reply begins with, so that uneven delays leave no gaps. GPT-Live sends
+ * 100 ms at a time and no faster than it speaks, so nothing ever adds to that.
  */
-const RESERVE_SECONDS = 0.2;
-const MAX_RESERVE_SECONDS = 0.8;
-/** How much more a gap asks for at least. */
+const FIRST_RESERVE_SECONDS = 0.3;
+const MIN_RESERVE_SECONDS = 0.2;
+const MAX_RESERVE_SECONDS = 1;
+/** How much sound there is again before a reply goes on that had none left. */
 const STEP_SECONDS = 0.1;
+/** Nothing that is under way takes longer. Later than that, whoever speaks made a pause. */
+const LONGEST_DELAY_SECONDS = 1;
+/** A block that comes later than this before its turn would lose its beginning. */
+const LEAD_SECONDS = 0.02;
+/** Sound that begins or ends all at once cracks. */
+const FADE_SECONDS = 0.008;
 
 interface Playing {
   source: AudioBufferSourceNode;
@@ -74,22 +81,41 @@ interface Playing {
   peak: number;
 }
 
+const inReserve = (seconds: number): number =>
+  Math.min(MAX_RESERVE_SECONDS, Math.max(MIN_RESERVE_SECONDS, seconds));
+
 /** Plays PCM blocks back to back and knows how much of an item has been heard. */
 export class Speaker {
   readonly #context: SpeakerContext;
+  readonly #out: GainNode;
   #playing: Playing[] = [];
   #cursor = 0;
+  /** When it begins to fade out, unless more comes. */
+  #fadeAt = 0;
   #itemId = "";
   #heardSeconds = 0;
   /** The item #heardSeconds counts. */
   #lastFinished = "";
-  #reserve = RESERVE_SECONDS;
+  #reserve: number;
   /** Whether the next block starts a reply, and may come whenever it likes. */
   #isStart = true;
+  /** When the first block of a reply came, and how much of it has come since. */
+  #first = 0;
+  #came = 0;
+  /** How much later than the first one any other block came. */
+  #latest = 0;
   #gaps = { count: 0, seconds: 0 };
 
-  constructor(context: SpeakerContext) {
+  /** `reserve` is what the last conversation needed. */
+  constructor(context: SpeakerContext, reserve = FIRST_RESERVE_SECONDS) {
     this.#context = context;
+    this.#reserve = inReserve(reserve);
+    this.#out = context.createGain();
+    this.#out.connect(context.destination);
+  }
+
+  get reserve(): number {
+    return this.#reserve;
   }
 
   setItem(itemId: string): void {
@@ -105,16 +131,48 @@ export class Speaker {
     return { count, ms: Math.round(seconds * 1000), reserveMs: Math.round(this.#reserve * 1000) };
   }
 
-  /** The more the blocks are late, the more is kept in reserve, and less again once they are on time. */
-  #startAfter(late: number): number {
-    if (this.#isStart) {
-      this.#reserve = Math.max(RESERVE_SECONDS, this.#reserve * 0.9);
-      return this.#reserve;
+  /** When to play a block that comes now. */
+  #place(now: number, duration: number): number {
+    const delay = now - this.#first - this.#came;
+    const isNew = this.#isStart || delay > LONGEST_DELAY_SECONDS;
+    if (!isNew) this.#latest = Math.max(this.#latest, delay);
+    if (this.#isStart && this.#came > 0) {
+      // As much as the last reply would have needed, and less again bit by bit.
+      this.#reserve = inReserve(Math.max(this.#reserve * 0.9, this.#needed()));
+      this.#latest = 0;
     }
-    this.#reserve = Math.min(MAX_RESERVE_SECONDS, this.#reserve + Math.max(late, STEP_SECONDS));
+    if (isNew) {
+      this.#first = now;
+      this.#came = 0;
+    }
+    this.#isStart = false;
+    this.#came += duration;
+    if (this.#cursor >= now + LEAD_SECONDS) return this.#cursor;
+    if (isNew) return now + this.#reserve;
+    const start = now + STEP_SECONDS;
     this.#gaps.count += 1;
-    this.#gaps.seconds += late + this.#reserve;
-    return this.#reserve;
+    this.#gaps.seconds += start - this.#cursor;
+    this.#reserve = inReserve(Math.max(this.#reserve, this.#needed()));
+    return start;
+  }
+
+  #needed(): number {
+    return this.#latest * 1.1 + 0.05;
+  }
+
+  /** Fades in where sound begins, and out where it ends for all that is known by now. */
+  #fade(start: number, end: number): void {
+    const { gain } = this.#out;
+    if (start === this.#cursor) {
+      gain.cancelScheduledValues(this.#fadeAt);
+      this.#fadeAt = Math.max(this.#fadeAt, end - FADE_SECONDS);
+    } else {
+      gain.setValueAtTime(0, start);
+      gain.linearRampToValueAtTime(1, start + FADE_SECONDS);
+      this.#fadeAt = Math.max(start + FADE_SECONDS, end - FADE_SECONDS);
+    }
+    gain.setValueAtTime(1, this.#fadeAt);
+    gain.linearRampToValueAtTime(0, Math.max(end, this.#fadeAt));
   }
 
   play(pcm: ArrayBuffer): void {
@@ -130,11 +188,9 @@ export class Speaker {
     }
     const source = this.#context.createBufferSource();
     source.buffer = buffer;
-    source.connect(this.#context.destination);
-    const now = this.#context.currentTime;
-    const late = now - this.#cursor;
-    const start = late < 0 ? this.#cursor : now + this.#startAfter(late);
-    this.#isStart = false;
+    source.connect(this.#out);
+    const start = this.#place(this.#context.currentTime, buffer.duration);
+    this.#fade(start, start + buffer.duration);
     const entry = { source, itemId: this.#itemId, start, duration: buffer.duration, peak };
     source.onended = () => this.#finish(entry);
     source.start(start);
@@ -147,10 +203,16 @@ export class Speaker {
     const now = this.#context.currentTime;
     const current = this.#playing.find(({ start, duration }) => start + duration > now);
     let heard = this.#lastFinished === current?.itemId ? this.#heardSeconds : 0;
+    if (current !== undefined) {
+      const { gain } = this.#out;
+      gain.cancelScheduledValues(now);
+      gain.setValueAtTime(gain.value, now);
+      gain.linearRampToValueAtTime(0, now + FADE_SECONDS);
+    }
     for (const entry of this.#playing) {
       if (entry.itemId === current?.itemId) heard += this.#played(entry, now);
       entry.source.onended = null;
-      entry.source.stop();
+      entry.source.stop(now + FADE_SECONDS);
     }
     this.#playing = [];
     this.#cursor = 0;
