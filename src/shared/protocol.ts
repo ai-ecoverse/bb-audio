@@ -19,6 +19,12 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
     heardMs: z.number().nonnegative(),
   }),
   z.object({
+    type: z.literal("gaps"),
+    count: z.number().int().positive(),
+    ms: z.number().nonnegative(),
+    reserveMs: z.number().nonnegative(),
+  }),
+  z.object({
     type: z.literal("ui_result"),
     id: z.string(),
     ok: z.boolean(),

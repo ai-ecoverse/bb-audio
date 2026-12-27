@@ -212,6 +212,43 @@ test("knows whether an answer is on its way, and when a silent call ends", async
   client.stop();
 });
 
+const block = () => new Int16Array(2400).fill(16_384).buffer;
+
+test("the speaker keeps more in reserve after a gap, and less again later", () => {
+  const { context, sources } = fakeContext();
+  const speaker = new Speaker(context as unknown as SpeakerContext);
+  speaker.setItem("a");
+  speaker.play(block());
+  expect(sources[0]!.at).toBeCloseTo(0.2);
+  context.currentTime = 0.45;
+  speaker.play(block());
+  expect(sources[1]!.at).toBeCloseTo(0.45 + 0.35);
+  expect(speaker.takeGaps()).toEqual({ count: 1, ms: 500, reserveMs: 350 });
+  expect(speaker.takeGaps()).toBeNull();
+  context.currentTime = 3;
+  speaker.play(block());
+  expect(sources[2]!.at).toBeCloseTo(3.8);
+  speaker.takeGaps();
+  for (let reply = 0; reply < 20; reply += 1) {
+    context.currentTime += 5;
+    speaker.setItem(`later ${reply}`);
+    speaker.play(block());
+  }
+  expect(sources.at(-1)!.at - context.currentTime).toBeCloseTo(0.2);
+  expect(speaker.takeGaps()).toBeNull();
+});
+
+test("a reply that was interrupted leaves no gap", () => {
+  const { context } = fakeContext();
+  const speaker = new Speaker(context as unknown as SpeakerContext);
+  speaker.setItem("a");
+  speaker.play(block());
+  speaker.flush();
+  context.currentTime = 2;
+  speaker.play(block());
+  expect(speaker.takeGaps()).toBeNull();
+});
+
 test("the speaker plays without gaps and reports how much was heard", () => {
   const { context, sources } = fakeContext();
   const speaker = new Speaker(context as unknown as SpeakerContext);
@@ -222,8 +259,8 @@ test("the speaker plays without gaps and reports how much was heard", () => {
   speaker.play(second);
   speaker.setItem("b");
   speaker.play(second);
-  expect(sources.map(({ at }) => at)).toEqual([0.12, 1.12, 2.12]);
-  context.currentTime = 1.62;
+  expect(sources.map(({ at }) => at)).toEqual([0.2, 1.2, 2.2]);
+  context.currentTime = 1.7;
   sources[0]!.onended!();
   expect(speaker.level()).toBeCloseTo(0.5);
   expect(speaker.remaining()).toBeCloseTo(1.5);

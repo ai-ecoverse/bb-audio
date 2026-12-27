@@ -57,8 +57,14 @@ export type SpeakerContext = Pick<
   "currentTime" | "destination" | "createBuffer" | "createBufferSource"
 >;
 
-/** Buffered before a reply starts, so that uneven network delays leave no gaps. */
-const LEAD_SECONDS = 0.12;
+/**
+ * Kept in reserve, so that uneven delays leave no gaps. GPT-Live sends 100 ms at
+ * a time and no faster than it speaks, so nothing ever adds to what a reply began with.
+ */
+const RESERVE_SECONDS = 0.2;
+const MAX_RESERVE_SECONDS = 0.8;
+/** How much more a gap asks for at least. */
+const STEP_SECONDS = 0.1;
 
 interface Playing {
   source: AudioBufferSourceNode;
@@ -77,6 +83,10 @@ export class Speaker {
   #heardSeconds = 0;
   /** The item #heardSeconds counts. */
   #lastFinished = "";
+  #reserve = RESERVE_SECONDS;
+  /** Whether the next block starts a reply, and may come whenever it likes. */
+  #isStart = true;
+  #gaps = { count: 0, seconds: 0 };
 
   constructor(context: SpeakerContext) {
     this.#context = context;
@@ -84,6 +94,27 @@ export class Speaker {
 
   setItem(itemId: string): void {
     this.#itemId = itemId;
+    this.#isStart = true;
+  }
+
+  /** How often and how long a reply stopped for want of sound, since this was last asked. */
+  takeGaps(): { count: number; ms: number; reserveMs: number } | null {
+    const { count, seconds } = this.#gaps;
+    if (count === 0) return null;
+    this.#gaps = { count: 0, seconds: 0 };
+    return { count, ms: Math.round(seconds * 1000), reserveMs: Math.round(this.#reserve * 1000) };
+  }
+
+  /** The more the blocks are late, the more is kept in reserve, and less again once they are on time. */
+  #startAfter(late: number): number {
+    if (this.#isStart) {
+      this.#reserve = Math.max(RESERVE_SECONDS, this.#reserve * 0.9);
+      return this.#reserve;
+    }
+    this.#reserve = Math.min(MAX_RESERVE_SECONDS, this.#reserve + Math.max(late, STEP_SECONDS));
+    this.#gaps.count += 1;
+    this.#gaps.seconds += late + this.#reserve;
+    return this.#reserve;
   }
 
   play(pcm: ArrayBuffer): void {
@@ -101,7 +132,9 @@ export class Speaker {
     source.buffer = buffer;
     source.connect(this.#context.destination);
     const now = this.#context.currentTime;
-    const start = this.#cursor > now ? this.#cursor : now + LEAD_SECONDS;
+    const late = now - this.#cursor;
+    const start = late < 0 ? this.#cursor : now + this.#startAfter(late);
+    this.#isStart = false;
     const entry = { source, itemId: this.#itemId, start, duration: buffer.duration, peak };
     source.onended = () => this.#finish(entry);
     source.start(start);
@@ -123,6 +156,7 @@ export class Speaker {
     this.#cursor = 0;
     this.#heardSeconds = 0;
     this.#lastFinished = "";
+    this.#isStart = true;
     return current === undefined ? null : { itemId: current.itemId, heardMs: heard * 1000 };
   }
 
