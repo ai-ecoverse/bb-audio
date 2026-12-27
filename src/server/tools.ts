@@ -487,12 +487,12 @@ export const voiceTools: Record<string, VoiceTool> = {
     },
   },
   end_conversation: {
-    description: "Hang up. Use it when the user says goodbye or asks to stop talking.",
+    description: "End this voice call when the user says goodbye to you or asks to hang up.",
     properties: {},
     required: [],
     async run(_args, host) {
       host.hangUp();
-      return { text: "Say a short goodbye; the call ends after it.", ok: true };
+      return { text: "Say a short goodbye. The call ends after it.", ok: true };
     },
   },
 };

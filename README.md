@@ -27,7 +27,7 @@ Then open **Settings → Audio**, choose a provider and add its API key (see [Se
 
 ## Talk, mute, hang up
 
-Press the microphone button, or <kbd>⌥</kbd><kbd>V</kbd> (<kbd>Alt</kbd><kbd>V</kbd>), to start talking. Press it again to mute and unmute. The cross hangs up. Drag the control anywhere; it remembers the place. Change the shortcut in **Settings → Keyboard**.
+Press the microphone button, or <kbd>⌥</kbd><kbd>V</kbd> (<kbd>Alt</kbd><kbd>V</kbd>), to start talking. Press it again to mute and unmute. Say goodbye or ask the voice to hang up. You can also press the cross. Drag the control anywhere; it remembers the place. Change the shortcut in **Settings → Keyboard**.
 
 While a call is open, the control shows the last few lines of the conversation, the provider, how long the call has lasted and what it has cost so far.
 
