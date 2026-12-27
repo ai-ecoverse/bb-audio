@@ -12,6 +12,7 @@ export class FakeSession {
   constructor(
     readonly context: Context,
     readonly apiKey: string,
+    readonly backendInstructions: string,
   ) {}
   push(...events: RealtimeEvent[]): void {
     this.#queue.push(...events);
@@ -54,8 +55,8 @@ export class FakeSession {
 
 export function fakeProvider() {
   const sessions: FakeSession[] = [];
-  const connect: Connect = async (_provider, context, apiKey) => {
-    const session = new FakeSession(context, apiKey);
+  const connect: Connect = async (_provider, context, apiKey, backendInstructions) => {
+    const session = new FakeSession(context, apiKey, backendInstructions);
     sessions.push(session);
     return session.asSession();
   };

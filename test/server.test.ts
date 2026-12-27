@@ -80,6 +80,34 @@ const toolCall = (name: string, args: Record<string, unknown>, id = "c1") => ({
 const answer = (session: { named(name: string): unknown[][] }, index = 0) =>
   (session.named("respond")[index]?.[1] as { content: Array<{ text: string }> }).content[0]!.text;
 
+test.each(["openai", "xai"])("lets %s hang up after saying goodbye", async (provider) => {
+  const { call } = await setup({ provider });
+  const page = await call();
+  const session = await page.started();
+  await page.next("ready");
+  expect(session.context.tools.map(({ name }) => name)).toContain("end_conversation");
+  expect(session.context.instructions).toContain(provider === "xai" ? "call end_conversation" : "delegate");
+  expect(session.backendInstructions).toContain("call end_conversation");
+
+  session.push(toolCall("end_conversation", {}));
+  await vi.waitFor(() => expect(answer(session)).toContain("goodbye"));
+  expect(session.named("close")).toHaveLength(0);
+  session.push({ type: "response_done", itemId: "bye", interrupted: false, usage: {} as never });
+  expect(await page.next("ended")).toMatchObject({ reason: "user", cost: 0.01 });
+  expect(session.named("close")).toHaveLength(1);
+});
+
+test("hangs up even if the provider never finishes the goodbye", async () => {
+  const { call } = await setup();
+  const page = await call();
+  const session = await page.started();
+  await page.next("ready");
+  vi.useFakeTimers();
+  session.push(toolCall("end_conversation", {}));
+  await vi.advanceTimersByTimeAsync(8000);
+  expect(await page.next("ended")).toMatchObject({ reason: "user" });
+});
+
 test("shows a thread by its spoken name, and the page confirms", async () => {
   const { call } = await setup();
   const page = await call();

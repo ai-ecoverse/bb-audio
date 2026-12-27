@@ -1,6 +1,11 @@
 const TODAY = new Intl.DateTimeFormat("en", { dateStyle: "full" });
 
-const ACTING = `# Acting
+const GOODBYE = "When the user says goodbye to you or asks to hang up";
+const HANG_UP = `${GOODBYE}, call end_conversation immediately, then say a brief goodbye.`;
+const DELEGATE_HANG_UP = `${GOODBYE}, immediately delegate the request to end the call with end_conversation. Wait for the result before saying goodbye.`;
+
+const acting = (callsTools: boolean) => `# Acting
+- ${callsTools ? HANG_UP : DELEGATE_HANG_UP} Quoted or dictated goodbyes and messages for others do not count.
 - Use the tools for anything about threads and projects. Never claim to have done something without a tool result that says so, and never invent thread names or states.
 - "Show", "open" or "go to" a thread: show_thread. "Tell", "ask" or "reply to" a thread: tell_thread. "Write", "type" or "dictate": dictate.
 - "Start a thread", "kick off" or "have an agent do" something: start_thread, which starts it at once in the project the user named or the one on screen. "Draft" or "prepare" a thread, or "let me look at it first": draft_new_thread.
@@ -50,7 +55,7 @@ export function voiceInstructions(
 - For a list, say how many there are and name at most three, in the order the tool gives them. Shorten long titles to the words that tell them apart, without version numbers.
 - When you report what a thread wrote, put it in your own words in one or two sentences, starting with what the user has to know or decide.
 - When you hear only noise, or people who are not talking to you, stay silent.`,
-    ACTING,
+    acting(callsTools),
     hasQueue ? DECIDING : "",
     fromUser(extra),
   );
@@ -67,7 +72,7 @@ export function backendInstructions(extra: string, hasQueue: boolean, now = new 
 - The request is a live transcript, with misheard words. A pause can split one sentence into several user messages: read the latest ones together as one request.
 - Always act on the request with a tool, or answer it. Never answer with nothing.
 - Once a tool has done what was asked, stop and answer.`,
-    ACTING,
+    acting(true),
     hasQueue ? DECIDING : "",
     `# Answers
 - Answer in one or two plain sentences that can be said aloud, in the user's language, without markdown, ids or URLs. After an action, a word or two: "Sent.", or "Typed." for dictated text, which is not sent. After show_thread, one sentence on how the thread stands: what it needs from the user if anything does, otherwise whether it is still working or what it last reported.
