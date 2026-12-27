@@ -75,6 +75,8 @@ export interface ConversationOptions {
 
 type ToolCallEvent = Extract<RealtimeEvent, { type: "tool_call" }>;
 
+/** The longest pause that still belongs to a reply. */
+const PAUSE_MS = 500;
 const isSilent = (chunk: Uint8Array): boolean => chunk.every((byte) => byte === 0);
 
 /** One call: a page's audio on one side, a provider's realtime sessions on the other. */
@@ -99,6 +101,7 @@ export class Conversation {
   #goodbye: ReturnType<typeof setTimeout> | undefined;
   #micClock = 0;
   #itemId: string | undefined;
+  #silentMs = 0;
   #heard: { itemId: string; text: string } | undefined;
   #kept: { itemId: string; text: string } | undefined;
   #userSpokeAt = 0;
@@ -185,6 +188,11 @@ export class Conversation {
         if (this.#options.provider.model.truncation !== "client") return;
         this.#attempt(() =>
           this.#session?.interrupt({ itemId: message.itemId, heardMs: Math.round(message.heardMs) }),
+        );
+        return;
+      case "gaps":
+        this.#options.log.info(
+          `the sound stopped ${message.count} times for ${Math.round(message.ms)} ms in all, now ${Math.round(message.reserveMs)} ms in reserve`,
         );
         return;
       case "ui_result":
@@ -437,11 +445,23 @@ export class Conversation {
     }
   }
 
-  /** GPT-Live streams silence between replies; only what can be heard is sent on. */
+  /**
+   * GPT-Live streams silence as well, between replies and within them. A pause
+   * goes along: without it the page would use up its reserve and stop in the
+   * middle of the next word.
+   */
   #play(itemId: string, chunk: Uint8Array): void {
-    if (isSilent(chunk)) return;
-    this.#lastActive = Date.now();
-    if (this.#meter !== undefined) this.#meter.outputBytes += chunk.byteLength;
+    if (isSilent(chunk)) {
+      this.#silentMs += chunk.byteLength / 2 / (SAMPLE_RATE / 1000);
+      if (this.#itemId !== itemId || this.#silentMs > PAUSE_MS) {
+        this.#itemId = undefined;
+        return;
+      }
+    } else {
+      this.#silentMs = 0;
+      this.#lastActive = Date.now();
+      if (this.#meter !== undefined) this.#meter.outputBytes += chunk.byteLength;
+    }
     if (this.#itemId !== itemId) {
       this.#itemId = itemId;
       this.#options.page.send({ type: "item", itemId });

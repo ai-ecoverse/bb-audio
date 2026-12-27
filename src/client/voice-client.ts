@@ -280,9 +280,16 @@ class Call {
   }
 
   stop(): void {
+    this.#reportGaps();
     this.send({ type: "stop" });
     this.speaker.flush();
     this.#finish(null);
+  }
+
+  /** Only the server keeps a log. */
+  #reportGaps(): void {
+    const gaps = this.speaker.takeGaps();
+    if (gaps !== null) this.send({ type: "gaps", ...gaps });
   }
 
   #connect(): void {
@@ -327,6 +334,7 @@ class Call {
         return;
       }
       case "item":
+        this.#reportGaps();
         this.speaker.setItem(message.itemId);
         this.#think(false);
         return;

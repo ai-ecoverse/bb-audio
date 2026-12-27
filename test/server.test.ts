@@ -280,6 +280,24 @@ test("relays audio both ways, drops silence, and paces bursts", async () => {
   expect(session.named("interrupt")).toHaveLength(0);
 });
 
+test("sends the pauses within a reply along, and not the silence after it", async () => {
+  const { call } = await setup();
+  const page = await call();
+  const session = await page.started();
+  await page.next("ready");
+  const format = { encoding: "pcm16" as const, sampleRate: 24000, channels: 1 as const };
+  const piece = (value: number) => ({
+    type: "output_audio" as const,
+    itemId: "a1",
+    chunk: { data: new Uint8Array(4800).fill(value), format, timestamp: 0 },
+  });
+  const pause = Array.from({ length: 9 }, () => piece(0));
+  session.push(piece(0), piece(1), piece(0), piece(0), piece(2), ...pause, piece(3));
+  await vi.waitFor(() => expect(page.audio().at(-1)?.[0]).toBe(3));
+  expect(page.audio().map((data) => data[0])).toEqual([1, 0, 0, 2, 0, 0, 0, 0, 0, 3]);
+  expect(page.messages().filter(({ type }) => type === "item")).toHaveLength(2);
+});
+
 test("tells a provider that truncates on the client what was heard", async () => {
   const { call } = await setup({ provider: "xai" });
   const page = await call();
