@@ -91,7 +91,7 @@ async function setup(all: unknown[] = [TEAL, KEY, MERGE], showsCards = true) {
     messages().findLast((message) => message.type === type) as Extract<ServerMessage, { type: T }> | undefined;
   const sentAnswers = () =>
     rpc.mock.calls.filter(([{ method }]) => method === "answerQueue").map(([{ input }]) => input);
-  return { session, use, tell, last, sentAnswers };
+  return { session, use, tell, last, sentAnswers, all };
 }
 
 test("goes through what waits, and gives answers that can be taken back", async () => {
@@ -145,7 +145,7 @@ test("turns down what the entry does not offer", async () => {
   expect(await text({ decision: "q1", action: "run" })).toContain("Possible actions: answer");
   expect(await text({ decision: "m1", action: "answer", text: "Yes" })).toContain("on the screen");
   expect(await text({ decision: "a1", action: "allowAlways" })).toContain("Possible actions: allow, deny");
-  expect(await text({ decision: "gone", action: "done" })).toContain("no longer waits");
+  expect(await text({ decision: "gone", action: "done" })).toContain("[q1] Harbor asks");
   expect(sentAnswers()).toEqual([]);
   await text({ decision: "q1", action: "answer", text: "A darker one." });
   await text({ decision: "a1", action: "deny" });
@@ -175,4 +175,20 @@ test("goes on when the user answers, types or takes back on the screen", async (
   await tell({ type: "text", text: "What about the tests?" });
   await vi.waitFor(() => expect(session.named("sendText")).toEqual([["What about the tests?"]]));
   expect(last("transcript")).toMatchObject({ role: "user", text: "What about the tests?", final: true });
+});
+
+test("checks something off, also when its card was written anew meanwhile", async () => {
+  const ICON = entry("card:thr_harbor:1", "loose", "Harbor", { text: "Look at the new icon" });
+  const { use, sentAnswers, session, all } = await setup([ICON, MERGE]);
+  expect(session.context.instructions).toContain('answer_decision with "done"');
+  expect((await use("list_decisions")).text).toContain("Actions: done, handBack.");
+  all[0] = { ...ICON, id: "card:thr_harbor:2", text: "Look at the icon and the table" };
+  const late = await use("answer_decision", { decision: ICON.id, action: "done" });
+  expect(late.isError).toBe(true);
+  expect(late.text).toContain("[card:thr_harbor:2]");
+  expect(late.text).not.toContain("[r1]");
+  expect(sentAnswers()).toEqual([]);
+  await use("answer_decision", { decision: "card:thr_harbor:2", action: "done" });
+  expect(sentAnswers()).toEqual([{ entryId: "card:thr_harbor:2", holdSeconds: 5, action: "done" }]);
+  expect((await use("open_decision", { decision: "Lantern" })).text).toContain("[r1] Lantern");
 });

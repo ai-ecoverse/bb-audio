@@ -13,6 +13,20 @@ function find(queue: Queue, entries: Entry[], spoken = "current"): Entry | undef
   return entries.find((entry) => entry.id === (/^(current|this)?$/i.test(id) ? queue.current : id));
 }
 
+/**
+ * An agent can write its card anew while the user talks about it, and then its
+ * entries have other ids. What the thread waits for now lets the voice go on at once.
+ */
+function missing(entries: Entry[], spoken = ""): Outcome {
+  const threadId = /thr_\w+/.exec(spoken)?.[0];
+  const same = threadId === undefined ? [] : entries.filter((entry) => belongsTo(entry, threadId));
+  return failed(
+    same.length > 0
+      ? `Not done: that changed meanwhile. If one of these is the same thing, call again with its id. ${describeQueue(same)}`
+      : `Not done: nothing waits under "${spoken}". Use an id in square brackets. ${describeQueue(entries)}`,
+  );
+}
+
 export async function bringUp(host: ToolHost, queue: Queue, entry: Entry | undefined): Promise<void> {
   queue.focus(entry);
   host.about(entry === undefined ? null : { threadId: entry.threadId, entryId: entry.id });
@@ -50,7 +64,9 @@ export const queueTools = (queue: Queue): Record<string, VoiceTool> => ({
       const isNext = args.decision?.trim().toLowerCase() === "next";
       const entry = isNext ? queue.after(queue.current, entries) : find(queue, entries, args.decision);
       queue.remember(entries);
-      if (entry === undefined) return failed(isNext ? "Nothing else waits for the user." : "That no longer waits.");
+      if (entry === undefined) {
+        return isNext ? failed("Nothing else waits for the user.") : missing(entries, args.decision);
+      }
       await bringUp(host, queue, entry);
       return { text: describeEntry(entry), ok: true };
     },
@@ -64,7 +80,7 @@ export const queueTools = (queue: Queue): Record<string, VoiceTool> => ({
         type: "string",
         enum: [...ACTIONS],
         description:
-          "One of the actions listed with it. answer: with choice or text. ask: send its agent a message. deny on a plan: send it back with the wish in text. handBack: leave it to the agent.",
+          "One of the actions listed with it. done: the user did it, which checks it off. answer: with choice or text. ask: send its agent a message. deny on a plan: send it back with the wish in text. handBack: leave it to the agent.",
       },
       choice: {
         type: "string",
@@ -77,7 +93,7 @@ export const queueTools = (queue: Queue): Record<string, VoiceTool> => ({
       const before = await queue.entries();
       queue.remember(before);
       const entry = find(queue, before, args.decision);
-      if (entry === undefined) return failed("That no longer waits. Look again with list_decisions.");
+      if (entry === undefined) return missing(before, args.decision);
       if (entry.kind === "secret" && args.action !== "decline") await bringUp(host, queue, entry);
       const given = await queue.answer(
         entry,

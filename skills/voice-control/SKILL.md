@@ -11,7 +11,7 @@ By voice the user can show, find, read, message, stop, archive and unarchive thr
 
 Starting a thread needs no confirmation: "start a thread", "kick off" or "have an agent do" something creates it at once in the project the user named, or the one on screen, with that project's default agent, model and environment. The screen stays where it is, and the voice says when the new thread finishes. When no project is named or on screen it asks which one. Saying "draft" or "prepare" instead fills in the new-thread screen for the user to send.
 
-With a version of the Decisions plugin that has an answer queue, the voice goes through what waits for the user one by one, in the plugin's order, and answers for them: options, own words, permissions, plans, next steps and loose ends. An answer goes out after five seconds; "undo" takes it back until then. Without the queue it reads what waits and passes answers on as messages. It never takes keys or passwords: the thread or the app has a form for them. Several questions at once have to be answered on the screen.
+With a version of the Decisions plugin that has an answer queue, the voice goes through what waits for the user one by one, in the plugin's order, and answers for them: options, own words, permissions, plans, next steps and loose ends. Saying that one did or tried something from that list checks it off. An answer goes out after five seconds; "undo" takes it back until then. Without the queue it reads what waits and passes answers on as messages. It never takes keys or passwords: the thread or the app has a form for them. Several questions at once have to be answered on the screen.
 
 For everything else the voice runs `bb` commands, without asking for confirmation. It refuses those that print a credential: `bb access pair`, `bb plugin token` and `bb connect machine-code`. `bb plugin logs audio` shows which tool ran and for how long, but not its arguments.
 
@@ -41,4 +41,4 @@ The control shows a conversation's length and estimated cost while it runs. The 
 - One conversation runs per bb. Starting one elsewhere moves it there, with its history.
 - Transcripts from the last twelve hours seed the next conversation. "Forget past conversations" on the settings page deletes them all.
 
-`bb plugin logs audio` shows provider errors.
+`bb plugin logs audio` shows provider errors. If the voice breaks off, look there for "the sound stopped": it says how often a reply ran out of sound on the way to the page. Without such a line the cause is on the device or at the provider.
