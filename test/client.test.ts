@@ -221,7 +221,7 @@ test("says why a conversation cannot start", async () => {
     throw new DOMException("denied", "NotAllowedError");
   });
   await denied.client.start();
-  expect(denied.client.state().notice?.text).toMatch(/not allowed to use the microphone/);
+  expect(denied.client.state().notice?.text).toMatch(/No microphone access/);
 
   const { client, call } = setup();
   const socket = await call();
