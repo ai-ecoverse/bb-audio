@@ -60,7 +60,6 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
       provider: {
         type: "select",
         label: "Voice provider",
-        description: "Who you talk to. Each one needs its own API key below.",
         options: ["openai", "xai", "meta"],
         experimental_optionLabels: {
           openai: `${providers.openai.name} ($0.05 a minute)`,
@@ -75,7 +74,7 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
       instructions: {
         type: "string",
         label: "Extra instructions",
-        description: "Told to the voice at the start of every conversation, such as names it should know.",
+        description: "Such as names it should know.",
         experimental_multiline: true,
         experimental_schema: z.string().max(4000, "At most 4000 characters"),
         default: "",
@@ -83,7 +82,7 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
       idleMinutes: {
         type: "number",
         label: "Hang up after silence (minutes)",
-        description: "Providers charge for as long as a conversation is open, even when muted.",
+        description: "An open call costs money, even muted.",
         experimental_schema: z.number().min(1).max(60),
         default: 5,
       },
@@ -132,7 +131,7 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
         page.send({
           type: "ended",
           reason: "error",
-          message: `Add your ${provider.keyLabel} in the Audio settings.`,
+          message: `${provider.keyLabel} missing.`,
           needsSettings: true,
           cost: 0,
         });

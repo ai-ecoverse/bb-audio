@@ -103,7 +103,7 @@ export function VoiceSettings() {
       <SettingsListItem
         title={voices.provider}
         description={
-          calling ? "Hang up to hear a sample. A new voice starts with the next conversation." : "A new voice starts with the next conversation."
+          calling ? "Hang up to hear a sample. From the next talk on." : "From the next talk on."
         }
         error={error ?? undefined}
         control={

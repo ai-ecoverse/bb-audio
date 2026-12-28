@@ -75,7 +75,7 @@ const THINKING_MS = 5000;
 function explain(error: unknown, inApp: boolean): string {
   if (error instanceof DOMException && error.name === "NotAllowedError") {
     const place = inApp ? "this device's settings" : "your browser";
-    return `bb is not allowed to use the microphone. Allow it in ${place}, then try again.`;
+    return `No microphone access. Allow it in ${place}.`;
   }
   if (error instanceof DOMException && error.name === "NotFoundError") return "No microphone was found.";
   return error instanceof Error ? error.message : String(error);
@@ -329,7 +329,7 @@ class Call {
     socket.onclose = () => {
       if (this.#closed || this.#isEnding || this.#socket !== socket) return;
       if (this.#retries >= MAX_RETRIES) {
-        this.#finish({ text: "The connection to bb was lost.", settings: false, failed: true });
+        this.#finish({ text: "Connection lost.", settings: false, failed: true });
         return;
       }
       this.#host.set({ phase: "reconnecting" });
@@ -436,8 +436,8 @@ class Call {
     }
     const texts = {
       user: null,
-      idle: "Hung up after a while of silence.",
-      replaced: "The conversation moved to another device or window.",
+      idle: "Hung up after silence.",
+      replaced: "Moved to another device.",
       error: message ?? "The voice service failed.",
     };
     const text = texts[reason];

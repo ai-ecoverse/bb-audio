@@ -8,7 +8,7 @@ export default definePluginApp((app) => {
   app.slots.settingsSection({
     id: "spending",
     title: "Spending",
-    description: "Calls and voice samples, at the providers' list prices. Your provider's bill is what counts.",
+    description: "At list prices. The bill can differ.",
     component: SpendingSettings,
   });
   app.slots.settingsSection({ id: "memory", title: "Talking to bb", component: MemorySettings });

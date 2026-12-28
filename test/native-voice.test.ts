@@ -119,7 +119,7 @@ test("tells an ended call from a failed one", async () => {
   await start();
   server({ type: "ended", reason: "idle", cost: 0 });
   await vi.waitFor(() =>
-    expect(app.call).toMatchObject({ state: "ended", reason: "Hung up after a while of silence." }),
+    expect(app.call).toMatchObject({ state: "ended", reason: "Hung up after silence." }),
   );
   app.controls!.dismiss();
   expect(app.call).toMatchObject({ state: "idle", reason: null });
