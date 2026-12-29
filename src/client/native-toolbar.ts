@@ -37,7 +37,7 @@ export function nativeToolbar(): NativeToolbar | null {
 
 function voiceItem(voice: VoiceClient, live: boolean, muted: boolean): ToolbarItem {
   const onSelect = (choice: string | null) => (choice === HANG_UP ? voice.stop() : voice.toggle());
-  if (!live) return { title: "Talk to bb", symbol: "waveform", icon: "Mic", onSelect };
+  if (!live) return { title: "Talk to DoubbleV", symbol: "waveform", icon: "Mic", onSelect };
   return {
     title: muted ? "Unmute" : "Mute",
     symbol: muted ? "mic.slash.fill" : "mic.and.signal.meter.fill",

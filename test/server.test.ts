@@ -86,6 +86,7 @@ test.each(["openai", "xai"])("lets %s hang up after saying goodbye", async (prov
   const session = await page.started();
   await page.next("ready");
   expect(session.context.tools.map(({ name }) => name)).toContain("end_conversation");
+  expect(session.context.instructions).toContain("You are DoubbleV");
   expect(session.context.instructions).toContain(provider === "xai" ? "call end_conversation" : "delegate");
   expect(session.backendInstructions).toContain("call end_conversation");
 
