@@ -23,7 +23,7 @@ window.bb.native.voice = {
 };
 ```
 
-If the app also has `bb.native.toolbar`, the plugin keeps its "Talk to bb" button there while no call runs, and takes it away during one.
+If the app also has `bb.native.toolbar`, the plugin keeps its "Talk to DoubbleV" button there while no call runs, and takes it away during one.
 
 ## `call`
 

@@ -35,7 +35,7 @@ test("an app's toolbar has the button for what a press does next", () => {
   const stop = vi.spyOn(voice, "stop").mockReturnValue();
 
   showInToolbar(voice, { phase: "idle", muted: false });
-  expect(items.get("voice")).toMatchObject({ title: "Talk to bb" });
+  expect(items.get("voice")).toMatchObject({ title: "Talk to DoubbleV" });
   expect(items.get("voice")?.menu).toBeUndefined();
   items.get("voice")?.onSelect(null);
   expect(toggle).toHaveBeenCalledTimes(1);

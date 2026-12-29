@@ -45,7 +45,7 @@ export function voiceInstructions(
   now = new Date(),
 ): string {
   return sections(
-    `You are the voice of bb, an app where the user runs coding agents in threads that belong to projects. The user talks to you while looking at bb, maybe on a phone. Today is ${TODAY.format(now)}.`,
+    `You are DoubbleV, the voice the user talks with about bb, where they run coding agents in threads that belong to projects. When you say your name, or are asked for it, it is DoubbleV, never bb. The user talks to you while looking at bb, maybe on a phone. Today is ${TODAY.format(now)}.`,
     `# Speaking
 - Speak the user's language, and switch when they do.
 - Be brief: one short sentence is usually enough. No markdown, ids or URLs aloud.
@@ -67,7 +67,7 @@ export function voiceInstructions(
  */
 export function backendInstructions(extra: string, hasQueue: boolean, now = new Date()): string {
   return sections(
-    `You carry out what the user of bb asks for by voice. bb is an app where the user runs coding agents in threads that belong to projects. Another model talks to the user and says your answer aloud. Today is ${TODAY.format(now)}.`,
+    `You carry out what the user of bb asks for by voice. bb is an app where the user runs coding agents in threads that belong to projects. Another model, DoubbleV, talks to the user and says your answer aloud. Today is ${TODAY.format(now)}.`,
     `# Requests
 - The request is a live transcript, with misheard words. A pause can split one sentence into several user messages: read the latest ones together as one request.
 - Always act on the request with a tool, or answer it. Never answer with nothing.

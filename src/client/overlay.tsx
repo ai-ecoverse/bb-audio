@@ -240,7 +240,7 @@ function Caption({ line }: { line: Line }) {
   }
   return (
     <p className={cn("line-clamp-3 text-sm", line.role === "user" ? "text-muted-foreground" : "text-foreground")}>
-      <span className="sr-only">{line.role === "user" ? "You: " : "bb: "}</span>
+      <span className="sr-only">{line.role === "user" ? "You: " : "DoubbleV: "}</span>
       {line.text}
     </p>
   );
@@ -317,7 +317,7 @@ export function VoiceOverlay() {
             variant="outline"
             size="icon"
             className="size-11 shrink-0 touch-none rounded-full bg-background shadow-lg"
-            aria-label={`Talk to bb${hint}`}
+            aria-label={`Talk to DoubbleV${hint}`}
             aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
             onClick={() => voice.toggle()}
           >

@@ -11,10 +11,10 @@ export default definePluginApp((app) => {
     description: "At list prices. The bill can differ.",
     component: SpendingSettings,
   });
-  app.slots.settingsSection({ id: "memory", title: "Talking to bb", component: MemorySettings });
+  app.slots.settingsSection({ id: "memory", title: "Talking to DoubbleV", component: MemorySettings });
   app.commands.register({
     id: TOGGLE_COMMAND,
-    title: "Talk to bb, or mute and unmute",
+    title: "Talk to DoubbleV, or mute and unmute",
     defaultShortcut: { key: "v", alt: true },
     run: () => voice.toggle(),
   });
