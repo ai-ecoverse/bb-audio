@@ -32,9 +32,11 @@ function setup() {
     close: async () => undefined,
     createGain: () => ({ connect: () => undefined }),
   };
+  let speak: (pcm: ArrayBuffer, peak: number) => void = () => undefined;
   const voice = new VoiceClient({
     openAudioContext: () => context as unknown as AudioContext,
     openMicrophone: async (_context, _url, onBlock) => {
+      speak = onBlock;
       onBlock(new ArrayBuffer(4), 0.5);
       return { setMuted: vi.fn(), close: vi.fn() };
     },
@@ -61,7 +63,8 @@ function setup() {
     socket.onopen();
     server(READY);
   };
-  return { app, voice, sent, server, start, leave };
+  const say = (sample: number) => speak(new Int16Array(960).fill(sample * 32768).buffer, Math.abs(sample));
+  return { app, voice, sent, server, start, leave, say };
 }
 
 test("is there only in an app that shows the call itself", () => {
@@ -79,7 +82,8 @@ test("tells an app how the call goes, and takes its commands", async () => {
   await start();
   expect(sent).toContainEqual({ type: "start", view: { threadId: null, projectId: null }, showsCards: true });
   expect(app.call).toMatchObject({ state: "listening", muted: false, provider: "Grok Voice" });
-  await vi.waitFor(() => expect(app.setLevels).toHaveBeenCalledWith({ input: 0.5, output: 0 }));
+  await vi.waitFor(() => expect(app.setLevels).toHaveBeenCalled());
+  expect(app.setLevels.mock.calls[0]).toEqual([{ input: 0.5, output: 0, wave: Array(32).fill(0) }]);
 
   server({ type: "spend", cost: 0.1, seconds: 60, perMinute: 0.05, weekBefore: 1.8 });
   server({ type: "subject", subject: { threadId: "thr_1", entryId: "q1" } });
@@ -112,6 +116,33 @@ test("tells an app how the call goes, and takes its commands", async () => {
   expect(app.call).toMatchObject({ state: "idle", reason: null });
   leave();
   expect(app.controls).toBeNull();
+});
+
+test("gives an app the microphone's sound since the last time, unless it is muted", async () => {
+  const { app, voice, start, say, leave } = setup();
+  const next = async () => {
+    app.setLevels.mockClear();
+    await vi.waitFor(() => expect(app.setLevels).toHaveBeenCalled());
+    return app.setLevels.mock.calls[0]![0];
+  };
+  expect(voice.takeWave()).toBeUndefined();
+  await start();
+  await next();
+  say(-0.25);
+  // Whoever only asks how loud it is takes nothing away.
+  expect(voice.levels()).toEqual({ input: 0.25, output: 0 });
+  expect(await next()).toEqual({ input: 0.25, output: 0, wave: Array(32).fill(-0.25) });
+  expect(await next()).toEqual({ input: 0.25, output: 0, wave: Array(32).fill(0) });
+
+  say(0.5);
+  app.controls!.setMuted(true);
+  say(0.5);
+  const muted = await next();
+  expect(muted).toEqual({ input: 0, output: 0 });
+  expect(muted).not.toHaveProperty("wave");
+  app.controls!.setMuted(false);
+  expect(await next()).toEqual({ input: 0.5, output: 0, wave: Array(32).fill(0) });
+  leave();
 });
 
 test("tells an ended call from a failed one", async () => {

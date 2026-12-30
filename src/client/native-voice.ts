@@ -53,7 +53,8 @@ export interface NativeVoiceControls {
 export interface NativeVoice {
   attach(controls: NativeVoiceControls): (() => void) | void;
   update(call: NativeCall): void;
-  setLevels?(levels: { input: number; output: number }): void;
+  /** `wave` is the microphone's sound since the last call, left out while it is off. */
+  setLevels?(levels: { input: number; output: number; wave?: number[] }): void;
 }
 
 export type NativeVoiceServices = Pick<NativeVoiceControls, "voices" | "setVoice" | "openSettings">;
@@ -103,7 +104,9 @@ export function showInApp(voice: VoiceClient, app: NativeVoice, services: Native
     const wasSpeaking = isSpeaking;
     isSpeaking = now - spokeAt < PAUSE_MS;
     if (isSpeaking !== wasSpeaking) update();
-    app.setLevels?.(voice.levels());
+    if (app.setLevels === undefined) return;
+    const wave = voice.takeWave();
+    app.setLevels({ ...voice.levels(), ...(wave === undefined ? {} : { wave }) });
   };
   const follow = () => {
     const isLive = voice.state().phase === "live";
