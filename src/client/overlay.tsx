@@ -23,9 +23,12 @@ import type { rpcContract } from "../../server.ts";
 import type { Part, UiCommand } from "../shared/protocol.ts";
 import { nativeToolbar, showInToolbar, showLevelInToolbar } from "./native-toolbar.ts";
 import { nativeVoice, showInApp } from "./native-voice.ts";
+import { orbState, statusText } from "./orb-state.ts";
+import { useIsPageVisible } from "./page.ts";
 import { ProviderMark } from "./provider-mark.tsx";
 import { formatClock, formatCost, spendAt } from "./spend.ts";
 import { type Line, VoiceClient, type VoiceState } from "./voice-client.ts";
+import { VoiceOrb } from "./voice-orb.tsx";
 
 export const voice = new VoiceClient();
 export const TOGGLE_COMMAND = "talk";
@@ -116,19 +119,17 @@ function useDraggable() {
   return { style, onPointerDown, onClickCapture };
 }
 
-/** Drives the `--level` custom property without rendering React 60 times a second. */
-function useLevel(active: boolean) {
-  const ref = useRef<HTMLSpanElement>(null);
+/** Whether the agent speaks. Also keeps the level in an app's toolbar up to date. */
+function useSpeaking(active: boolean): boolean {
   const [speaking, setSpeaking] = useState(false);
+  const isVisible = useIsPageVisible();
   useEffect(() => {
-    if (!active) return;
+    if (!active || !isVisible) return;
     let frame = 0;
     let shown = 0;
     let lastSpoke = Number.NEGATIVE_INFINITY;
     const draw = () => {
-      const level = voice.level();
-      shown = Math.max(level, shown * 0.88);
-      ref.current?.style.setProperty("--level", shown.toFixed(3));
+      shown = Math.max(voice.level(), shown * 0.88);
       showLevelInToolbar(shown);
       const now = performance.now();
       if (voice.speaking()) lastSpoke = now;
@@ -137,8 +138,8 @@ function useLevel(active: boolean) {
     };
     frame = requestAnimationFrame(draw);
     return () => cancelAnimationFrame(frame);
-  }, [active]);
-  return { ref, speaking: active && speaking };
+  }, [active, isVisible]);
+  return active && speaking;
 }
 
 /** Lets the conversation act in this window: show threads, open drafts, type. */
@@ -222,13 +223,6 @@ function useNativeVoice(): boolean {
   return app !== null;
 }
 
-function statusText(state: VoiceState, speaking: boolean): string {
-  if (state.phase === "connecting") return "Connecting…";
-  if (state.phase === "reconnecting") return "Reconnecting…";
-  if (state.muted) return "Muted";
-  return speaking ? "Speaking" : "Listening";
-}
-
 function Caption({ line }: { line: Line }) {
   if (line.role === "action") {
     return (
@@ -246,8 +240,13 @@ function Caption({ line }: { line: Line }) {
   );
 }
 
-/** How long the call has lasted and what it has cost, ticking every second. */
-function Spend({ spend }: { spend: NonNullable<VoiceState["spend"]> }) {
+interface SpendProps {
+  spend: NonNullable<VoiceState["spend"]>;
+  provider: VoiceState["provider"];
+}
+
+/** Who is called, for how long and at what cost, ticking every second. */
+function Spend({ spend, provider }: SpendProps) {
   const [now, setNow] = useState(() => performance.now());
   useEffect(() => {
     const timer = setInterval(() => setNow(performance.now()), 1000);
@@ -256,7 +255,10 @@ function Spend({ spend }: { spend: NonNullable<VoiceState["spend"]> }) {
   const { cost, seconds } = spendAt(spend, now);
   return (
     <span className="shrink-0 text-right text-xs tabular-nums text-muted-foreground">
-      <span className="block text-sm text-foreground">{formatClock(seconds)}</span>
+      <span className="flex items-center justify-end gap-1.5 text-sm text-foreground">
+        {provider !== null && <ProviderMark {...provider} className="size-3.5" />}
+        {formatClock(seconds)}
+      </span>
       <span className="block" title="Estimated from the provider's list price">
         {formatCost(cost)}
       </span>
@@ -273,7 +275,7 @@ export function VoiceOverlay() {
   const { style, ...drag } = useDraggable();
   const { phase, muted } = state;
   const live = phase !== "idle";
-  const { ref, speaking } = useLevel(phase === "live" && !isInApp);
+  const speaking = useSpeaking(phase === "live" && !isInApp);
   useEffect(() => {
     // An app that shows the call has its own controls for it.
     if (isInApp && live) return;
@@ -343,43 +345,41 @@ export function VoiceOverlay() {
           ))}
         </div>
       )}
-      <div className="flex items-center gap-2">
-        <Button
-          variant={state.muted ? "destructive" : "default"}
-          size="icon"
-          className="relative size-11 shrink-0 rounded-full"
-          aria-label={`${state.muted ? "Unmute" : "Mute"}${hint}`}
-          aria-pressed={state.muted}
-          aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
-          onClick={() => voice.toggle()}
-        >
-          <span
-            ref={ref}
-            aria-hidden
-            className="pointer-events-none absolute inset-0 rounded-full bg-primary/25 motion-reduce:hidden"
-            style={{ transform: "scale(calc(1 + var(--level, 0) * 0.6))" }}
-          />
-          <Icon name="Mic" className="relative size-5" aria-hidden />
-          {state.muted && (
-            <span aria-hidden className="pointer-events-none absolute h-6 w-0.5 -rotate-45 rounded-full bg-current" />
-          )}
-        </Button>
-        <span className="flex min-w-0 flex-1 items-center gap-2">
-          {state.provider !== null && <ProviderMark {...state.provider} className="size-4 shrink-0" />}
-          <span role="status" className="truncate text-sm font-medium">
-            {status}
-          </span>
+      {/* The drop and the icons line up with the text above, not the empty space around them. */}
+      <div className="-ml-1 -mr-2 flex items-center gap-2">
+        <VoiceOrb state={orbState(state, speaking)} levels={() => voice.levels()} />
+        <span role="status" className="min-w-0 flex-1 truncate text-sm font-medium">
+          {status}
         </span>
-        {state.spend !== null && <Spend spend={state.spend} />}
-        <Button
-          variant="ghost"
-          size="icon"
-          className="size-11 shrink-0 rounded-full"
-          aria-label="Hang up"
-          onClick={() => voice.stop()}
-        >
-          <Icon name="X" className="size-5" aria-hidden />
-        </Button>
+        {state.spend !== null && (
+          // The longer word for a lost connection needs the room of the mark on a small phone.
+          <Spend spend={state.spend} provider={phase === "live" ? state.provider : null} />
+        )}
+        <span className="-ml-1 flex shrink-0">
+          <Button
+            variant="ghost"
+            size="icon"
+            className={cn("relative rounded-full", muted && "text-destructive aria-pressed:text-destructive")}
+            aria-label={`${muted ? "Unmute" : "Mute"}${hint}`}
+            aria-pressed={muted}
+            aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
+            onClick={() => voice.toggle()}
+          >
+            <Icon name="Mic" className="size-5" aria-hidden />
+            {muted && (
+              <span aria-hidden className="pointer-events-none absolute h-6 w-0.5 -rotate-45 rounded-full bg-current" />
+            )}
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            className="rounded-full"
+            aria-label="Hang up"
+            onClick={() => voice.stop()}
+          >
+            <Icon name="X" className="size-5" aria-hidden />
+          </Button>
+        </span>
       </div>
     </section>
   );

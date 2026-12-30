@@ -1,0 +1,29 @@
+{
+  "about": "One description of DoubbleV's orb. The shader, the Swift views and the web control are built from it.",
+  "states": {
+    "connecting": { "index": 0, "title": "Connecting", "loop": 2.4, "still": 0.04, "glow": 0.55, "carPlayFPS": 12.5 },
+    "listening":  { "index": 1, "title": "Listening",  "loop": 2.0, "still": 0.33, "glow": 0.60, "carPlayFPS": 12 },
+    "working":    { "index": 2, "title": "Working",    "loop": 2.4, "still": 0.12, "glow": 0.60, "carPlayFPS": 12.5 },
+    "speaking":   { "index": 3, "title": "Speaking",   "loop": 2.4, "still": 0.5, "glow": 1.00, "carPlayFPS": 15 },
+    "muted":      { "index": 4, "title": "Muted",      "loop": 0,   "still": 0,    "glow": 0,    "carPlayFPS": 0 },
+    "over":       { "index": 5, "title": "Ended",      "loop": 0,   "still": 0,    "glow": 0,    "carPlayFPS": 0 }
+  },
+  "colors": {
+    "BLUE_PALE": "#8BE6FF", "BLUE_LIGHT": "#5CCBFA", "BLUE": "#2FA3EA", "BLUE_DEEP": "#1B78C8", "BLUE_RIM": "#155FA8",
+    "GREEN_PALE": "#90FFDF", "GREEN_LIGHT": "#5BF0C6", "GREEN": "#22C9A0", "GREEN_DEEP": "#109A80", "GREEN_RIM": "#0B7C6B",
+    "NAVY": "#0B3A5A", "NAVY_DEEP": "#062338", "LIGHT": "#E9FFF9",
+    "DULL": "#8A97A3", "DULL_DEEP": "#4A5865"
+  },
+  "level": {
+    "about": "0 to 1, from whoever is heard. Rises fast, falls slowly. The shader gets the last 8 values, 45 ms apart: the wave travels.",
+    "attack": 0.06, "release": 0.22, "samples": 8, "spacing": 0.045, "loopLevel": { "listening": 0.35, "speaking": [0.58, 0.26, 0.14] }
+  },
+  "change": { "about": "Live, one state melts into the next. CarPlay cuts.", "seconds": 0.45, "curve": "smoothstep" },
+  "sizes": {
+    "full":  { "from": 96, "zoom": 1.0,  "small": 0, "leavesOut": "nothing" },
+    "medium":{ "from": 32, "zoom": 1.08, "small": 0.5, "leavesOut": "most of the glow" },
+    "small": { "from": 16, "zoom": 1.2, "small": 1, "leavesOut": "the glow and the fine ripples; swings are larger" }
+  },
+  "carPlayGround": { "about": "CarPlay gets one picture for day and night: how far it leans to day, for designs 1 to 3.", "values": [0.5, 0.5, 0.75] },
+  "order": ["over", "connecting", "speaking", "working", "muted", "listening"]
+}
