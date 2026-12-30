@@ -2,6 +2,7 @@ import type { ProviderId } from "../server/providers.ts";
 import type { Device } from "../shared/devices.ts";
 import type { ClientMessage, ServerMessage, Subject, UiCommand, View } from "../shared/protocol.ts";
 import { type Microphone, openAudioContext, openMicrophone, Speaker } from "./audio.ts";
+import { Wave } from "./wave.ts";
 
 const BASE = "/api/v1/plugins/audio/http";
 const MAX_RETRIES = 5;
@@ -109,6 +110,10 @@ export class VoiceClient {
   /** How loud each side is, from 0 to 1. */
   levels(): { input: number; output: number } {
     return this.#call?.levels() ?? { input: 0, output: 0 };
+  }
+  /** The microphone's sound since this was last asked, or undefined while it is off. */
+  takeWave(): number[] | undefined {
+    return this.#call?.takeWave();
   }
   speaking(): boolean {
     return (this.#call?.speaker.remaining() ?? 0) > 0;
@@ -245,6 +250,7 @@ class Call {
   #socket: WebSocket | undefined;
   #wakeLock: { release(): Promise<void> } | undefined;
   #micPeak = 0;
+  readonly #wave = new Wave();
   #muted = false;
   #closed = false;
   /** Whether the conversation is over, and only its goodbye is still to be heard. */
@@ -270,6 +276,10 @@ class Call {
     return { input: this.#muted ? 0 : this.#micPeak, output: this.speaker.level() };
   }
 
+  takeWave(): number[] | undefined {
+    return this.#muted || this.#microphone === undefined ? undefined : this.#wave.take();
+  }
+
   async open(): Promise<void> {
     try {
       void this.#context.resume();
@@ -278,6 +288,7 @@ class Call {
         `${BASE}/microphone.js`,
         (pcm, peak) => {
           this.#micPeak = peak;
+          if (!this.#muted) this.#wave.push(pcm);
           if (this.#socket?.readyState === WebSocket.OPEN) this.#socket.send(pcm);
         },
       );
@@ -300,6 +311,7 @@ class Call {
 
   setMuted(muted: boolean): void {
     this.#muted = muted;
+    if (muted) this.#wave.clear();
     this.#microphone?.setMuted(muted);
   }
 

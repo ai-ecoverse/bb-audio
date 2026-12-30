@@ -17,13 +17,25 @@ window.bb.native.voice = {
   update(call) {
     // The whole state, after every change.
   },
-  setLevels({ input, output }) {
-    // Optional: how loud each side is, 0 to 1, about 15 times a second.
+  setLevels({ input, output, wave }) {
+    // Optional: how loud each side is, and the microphone's sound, about 15 times a second.
   },
 };
 ```
 
 If the app also has `bb.native.toolbar`, the plugin keeps its "Talk to DoubbleV" button there while no call runs, and takes it away during one.
+
+## `setLevels`
+
+| Field | |
+| --- | --- |
+| `input` | How loud the microphone is, 0 to 1. 0 while muted. |
+| `output` | How loud bb's voice is, 0 to 1 |
+| `wave` | The microphone's sound since the last call, to draw: 32 numbers from -1 to 1, oldest first. Left out while muted or without a microphone. |
+
+For `wave`, the samples since the last call are split into 32 equal steps. Each number is the sample of its step that is farthest from 0, with its sign, not a mean. When there are fewer than 32 samples, zeros come before them, so without any new sound all 32 are 0.
+
+The microphone delivers 40 ms at a time, so a `wave` usually covers 40 or 80 ms. If a call comes late, it covers the last 200 ms at most.
 
 ## `call`
 
