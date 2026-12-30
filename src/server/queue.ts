@@ -75,7 +75,7 @@ export class Queue {
   readonly #device: Device | null;
   /** Whether the user is going through what is for other devices, as they asked to. */
   #elsewhere = false;
-  #order: string[] = [];
+  #known: Entry[] = [];
   #current: string | null = null;
   #last: GivenAnswer | undefined;
 
@@ -135,13 +135,19 @@ export class Queue {
   }
 
   remember(entries: Entry[]): void {
-    this.#order = entries.map(({ id }) => id);
+    this.#known = entries;
+  }
+
+  /** Answering something for this device, by voice or on the screen, ends going through the others. */
+  settle(id: string): void {
+    const entry = this.#known.find((known) => known.id === id);
+    if (entry === undefined || !isIn(this.scope)(entry)) this.#elsewhere = false;
   }
 
   after(id: string | null, all: Entry[]): Entry | undefined {
     const entries = this.inScope(all);
-    const later = this.#order.slice(id === null ? 0 : this.#order.indexOf(id) + 1);
-    const next = later.map((known) => entries.find((entry) => entry.id === known)).find(isKnown);
+    const later = this.#known.slice(this.#known.findIndex((known) => known.id === id) + 1);
+    const next = later.map((known) => entries.find((entry) => entry.id === known.id)).find(isKnown);
     return next ?? entries.find((entry) => entry.id !== id);
   }
 

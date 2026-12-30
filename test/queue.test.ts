@@ -258,3 +258,17 @@ test.each([undefined, null, "fridge", 7])("leaves nothing out when the device is
   expect(session.context.instructions).not.toContain("# Other devices");
   expect(JSON.stringify(session.context.tools)).not.toContain("other_devices");
 });
+
+test.each(["by voice", "on the screen"])("comes back to this device after an answer %s to something for it", async (how) => {
+  const { use, tell, session, all } = await setup([APP, BUILD, TEAL, MERGE], true, "car");
+  await use("list_decisions", { where: "other_devices" });
+  if (how === "by voice") {
+    const answered = await use("answer_decision", { decision: "q1", action: "answer", choice: "Teal" });
+    expect(answered.text).toContain("Next: [r1] Lantern");
+  } else {
+    all.splice(all.indexOf(TEAL), 1);
+    await tell({ type: "answered", entryId: "q1", label: "Teal", isUndone: false });
+    await vi.waitFor(() => expect(session.named("inject")).toHaveLength(1));
+    expect(session.named("inject")[0]![0]).toContain("Next: [r1] Lantern");
+  }
+});

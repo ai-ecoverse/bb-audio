@@ -62,6 +62,7 @@ const nothingElse = ({ scope }: Queue): string => `Nothing else waits for the us
 
 /** Goes to what comes after an entry that is settled, and says what that is. */
 async function goOn(host: ToolHost, queue: Queue, entryId: string, entries: Entry[]): Promise<string> {
+  queue.settle(entryId);
   const next = queue.after(entryId, entries);
   const text = next === undefined ? nothingElse(queue) : `Next: ${describeEntry(next, queue.scope)}`;
   await bringUp(host, queue, next);
