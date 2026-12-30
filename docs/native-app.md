@@ -64,6 +64,8 @@ All times are milliseconds since 1970 on the clock of the device with the page. 
 
 Some of what waits for the user can only be done on one kind of device, which the Decisions plugin's `listQueue` says in `devices`. Pass the one the user talks on, for example `start({ device: "car" })`: `iphone`, `ipad`, `mac`, `vision`, `watch` or `car`. The voice then counts and goes through only what can be done there or anywhere, and speaks of the rest when the user asks. In CarPlay that is `car`, not `iphone`.
 
+On `iphone`, what is for the `watch` or the `car` counts too, because they go with it. It does not work the other way round: what is only for the `iphone` does not count on the `watch` or in the `car`. Every other device counts only what names it.
+
 Without `device`, or with one that isn't in this list, the voice leaves nothing out. It holds for one call, so pass it each time. An app that opens the plugin's WebSocket itself sends the same field in its `start` message.
 
 ## Keys and passwords

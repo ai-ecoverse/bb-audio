@@ -200,6 +200,7 @@ const BUILD = entry("b1", "loose", "Moss", { text: "Look at the build", devices:
 test("counts and goes through only what is for the device of the talk", async () => {
   const { use, tell, last, session } = await setup([APP, TEAL, BUILD, CARPLAY, MERGE], true, "car");
   expect(session.context.instructions).toContain("on this device: car.");
+  expect(session.context.instructions).not.toContain("counts as for this device too");
   const list = await use("list_decisions");
   expect(list.text).toContain("3 things wait for the user on this device");
   expect(list.text).not.toMatch(/Fern|Moss|TestFlight|other device/);
@@ -215,6 +216,19 @@ test("counts and goes through only what is for the device of the talk", async ()
   await tell({ type: "answered", entryId: "r1", label: "Merge", isUndone: false });
   await vi.waitFor(() => expect(session.named("inject")).toHaveLength(1));
   expect(session.named("inject")[0]![0]).toContain("Next: [c1] Quill");
+});
+
+test("on the iPhone also goes through what is for the car", async () => {
+  const { use, session } = await setup([BUILD, CARPLAY, MERGE], true, "iphone");
+  expect(session.context.instructions).toContain("What is for the Apple Watch or the car counts as for this device too.");
+  const list = await use("list_decisions");
+  expect(list.text).toContain("2 things wait for the user on this device");
+  expect(list.text).toContain("[c1] Quill");
+  expect(list.text).not.toMatch(/Moss|only on/);
+  expect((await use("answer_decision", { decision: "c1", action: "done" })).text).toContain("Next: [r1] Lantern");
+  const others = await use("list_decisions", { where: "other_devices" });
+  expect(others.text).toContain("1 thing waits for the user on other devices");
+  expect(others.text).toContain("only on: Mac.");
 });
 
 test("goes through what is for other devices only when asked, and then comes back", async () => {

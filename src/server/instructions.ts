@@ -1,5 +1,5 @@
 import type { Device } from "../shared/devices.ts";
-import { nameOfDevice } from "./devices.ts";
+import { alsoCountedOn, nameOfDevice } from "./devices.ts";
 
 const TODAY = new Intl.DateTimeFormat("en", { dateStyle: "full" });
 
@@ -32,11 +32,16 @@ const DECIDING = `# What waits for the user
 - "Later", "skip" or "next": open_decision with "next". "No, wait" or "undo" right after an answer: take_back_answer.
 - Never take a key, password or token by voice, and never repeat one or pass it on. If the user starts to say one, stop them: you can't take that by voice, and the card on their screen can.`;
 
+const alsoCounted = (device: Device): string => {
+  const names = alsoCountedOn(device);
+  return names.length === 0 ? "" : ` What is for the ${names.join(" or the ")} counts as for this device too.`;
+};
+
 const onDevice = (device: Device | null): string =>
   device === null
     ? ""
     : `# Other devices
-- The user talks to you on this device: ${nameOfDevice(device)}. Some things that wait for them can only be done on another one, and list_decisions leaves those out. Count and name only what it gives you, and do not bring up other devices yourself.
+- The user talks to you on this device: ${nameOfDevice(device)}.${alsoCounted(device)} Some things that wait for them can only be done on another one, and list_decisions leaves those out. Count and name only what it gives you, and do not bring up other devices yourself.
 - When the user asks what waits on other devices, or for something in particular that is not in the list: list_decisions with where "other_devices". Say how many there are, and read them if the user wants that.
 - When the user says that they did something which is not in the list, look there too before you check it off. Never answer or check off anything for another device unless the user means that very thing.`;
 

@@ -153,7 +153,7 @@ const OTHER_DEVICES = "other_devices";
 const WHERE = {
   type: "string",
   enum: ["this_device", OTHER_DEVICES],
-  description: `Leave out for what can be done on the device the user talks on. ${OTHER_DEVICES}: only what can not be done there. Use that only when the user asks about other devices, or about something in particular that is not in the usual list.`,
+  description: `Leave out for what can be done on the device the user talks on; on the iPhone, what is for the Apple Watch or the car counts too. ${OTHER_DEVICES}: only what does not count there. Use that only when the user asks about other devices, or about something in particular that is not in the usual list.`,
 };
 
 export const voiceTools: Record<string, VoiceTool> = {
