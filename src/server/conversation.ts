@@ -8,6 +8,7 @@ import {
   type UiCommand,
   type View,
 } from "../shared/protocol.ts";
+import type { Device } from "../shared/devices.ts";
 import { SAMPLE_RATE } from "../shared/sample-rate.ts";
 import type { RunCli } from "./commands.ts";
 import type { Memory } from "./memory.ts";
@@ -67,6 +68,7 @@ export interface ConversationOptions {
   view: View;
   queue: Queue | null;
   showsCards: boolean;
+  device: Device | null;
   /** What this week's earlier calls cost, or null if that is not known. */
   weekBefore: number | null;
   onEnd(): void;
@@ -128,6 +130,7 @@ export class Conversation {
       },
       queue: options.queue,
       showsCards: options.showsCards,
+      device: options.device,
       about: (subject) => options.page.send({ type: "subject", subject }),
       answered: (answer) => options.page.send({ type: "answer", ...answer }),
       takenBack: (id) => options.page.send({ type: "answer_undone", id }),
@@ -321,7 +324,7 @@ export class Conversation {
     const context = {
       instructions,
       voice,
-      tools: toolDefinitions(this.#options.queue),
+      tools: toolDefinitions(this.#options.queue, this.#options.device),
       history,
       ...(vocabulary === undefined ? {} : { vocabulary }),
     };

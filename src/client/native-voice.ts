@@ -1,3 +1,4 @@
+import type { Device } from "../shared/devices.ts";
 import type { Subject } from "../shared/protocol.ts";
 import type { Line, VoiceClient, VoiceState } from "./voice-client.ts";
 
@@ -36,7 +37,8 @@ export interface Voices {
 
 export interface NativeVoiceControls {
   version: number;
-  start(): void;
+  /** `device` is what the user talks on; one that is not known counts as not given. */
+  start(options?: { device?: Device }): void;
   setMuted(muted: boolean): void;
   hangUp(): void;
   sendText(text: string): boolean;
@@ -117,7 +119,7 @@ export function showInApp(voice: VoiceClient, app: NativeVoice, services: Native
   voice.setShowsCards(true);
   const detach = app.attach({
     version: VERSION,
-    start: () => void voice.start(),
+    start: (options) => void voice.start(options?.device),
     setMuted: (muted) => voice.setMuted(muted),
     hangUp: () => voice.stop(),
     sendText: (text) => voice.sendText(text),

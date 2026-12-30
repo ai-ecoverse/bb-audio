@@ -1,4 +1,5 @@
 import type { ProviderId } from "../server/providers.ts";
+import type { Device } from "../shared/devices.ts";
 import type { ClientMessage, ServerMessage, Subject, UiCommand, View } from "../shared/protocol.ts";
 import { type Microphone, openAudioContext, openMicrophone, Speaker } from "./audio.ts";
 
@@ -159,12 +160,13 @@ export class VoiceClient {
     this.#set({ notice: null });
   }
 
-  async start(): Promise<void> {
+  async start(device?: Device): Promise<void> {
     if (this.#call !== null) return;
     this.#set({ ...IDLE, phase: "connecting" });
     const call = new Call(this.#devices, {
       view: () => this.#view,
       showsCards: this.#showsCards,
+      device,
       state: () => this.#state,
       ui: (command) => {
         if (this.#ui === null) throw new Error("The page is not ready.");
@@ -207,6 +209,7 @@ export class VoiceClient {
 interface CallHost {
   view(): View;
   showsCards: boolean;
+  device: Device | undefined;
   state(): VoiceState;
   ui(command: UiCommand): void;
   set(change: Partial<VoiceState>): void;
@@ -319,9 +322,14 @@ class Call {
     const socket = this.#devices.openSocket(url.href);
     socket.binaryType = "arraybuffer";
     this.#socket = socket;
-    const { showsCards } = this.#host;
+    const { showsCards, device } = this.#host;
     socket.onopen = () =>
-      this.send({ type: "start", view: this.#host.view(), ...(showsCards ? { showsCards } : {}) });
+      this.send({
+        type: "start",
+        view: this.#host.view(),
+        ...(showsCards ? { showsCards } : {}),
+        ...(device === undefined ? {} : { device }),
+      });
     socket.onmessage = ({ data }: MessageEvent<string | ArrayBuffer>) => {
       if (typeof data === "string") this.#receive(JSON.parse(data) as ServerMessage);
       else this.speaker.play(data);

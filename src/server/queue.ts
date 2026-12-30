@@ -1,5 +1,7 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import { z } from "zod";
+import type { Device } from "../shared/devices.ts";
+import { isIn, nameOfDevice, placeOf, type Scope } from "./devices.ts";
 import { excerpt } from "./threads.ts";
 
 type Sdk = BbPluginApi["sdk"];
@@ -23,6 +25,8 @@ const entrySchema = z.object({
   allowsText: z.boolean(),
   waiting: z.number(),
   questions: z.array(z.unknown()).nullable(),
+  /** Where it can be done; empty means anywhere. Older versions of the plugin leave it out. */
+  devices: z.array(z.string()).default([]),
 });
 export type Entry = z.output<typeof entrySchema>;
 type Kind = Entry["kind"];
@@ -68,16 +72,20 @@ const isKnown = (entry: Entry | undefined): entry is Entry => entry !== undefine
 
 export class Queue {
   readonly #sdk: Sdk;
-  #order: string[] = [];
+  readonly #device: Device | null;
+  /** Whether the user is going through what is for other devices, as they asked to. */
+  #elsewhere = false;
+  #known: Entry[] = [];
   #current: string | null = null;
   #last: GivenAnswer | undefined;
 
-  constructor(sdk: Sdk) {
+  constructor(sdk: Sdk, device: Device | null) {
     this.#sdk = sdk;
+    this.#device = device;
   }
 
-  static async open(sdk: Sdk): Promise<Queue | null> {
-    const queue = new Queue(sdk);
+  static async open(sdk: Sdk, device: Device | null): Promise<Queue | null> {
+    const queue = new Queue(sdk, device);
     let timer: ReturnType<typeof setTimeout> | undefined;
     const late = new Promise<null>((resolve) => {
       timer = setTimeout(() => resolve(null), OPEN_MS);
@@ -97,10 +105,25 @@ export class Queue {
     return this.#last;
   }
 
-  focus(entry: Entry | undefined): void {
-    this.#current = entry?.id ?? null;
+  get scope(): Scope {
+    return { device: this.#device, elsewhere: this.#elsewhere };
   }
 
+  turnTo(elsewhere: boolean): void {
+    this.#elsewhere = elsewhere && this.#device !== null;
+  }
+
+  /** What to count, name and go through now. */
+  inScope(entries: Entry[]): Entry[] {
+    return entries.filter(isIn(this.scope));
+  }
+
+  focus(entry: Entry | undefined): void {
+    this.#current = entry?.id ?? null;
+    if (entry === undefined || !isIn(this.scope)(entry)) this.#elsewhere = false;
+  }
+
+  /** All that waits, on any device. */
   async entries(): Promise<Entry[]> {
     const { entries } = await this.#sdk.plugins.callRpc({
       pluginId: PLUGIN,
@@ -112,12 +135,19 @@ export class Queue {
   }
 
   remember(entries: Entry[]): void {
-    this.#order = entries.map(({ id }) => id);
+    this.#known = entries;
   }
 
-  after(id: string | null, entries: Entry[]): Entry | undefined {
-    const later = this.#order.slice(id === null ? 0 : this.#order.indexOf(id) + 1);
-    const next = later.map((known) => entries.find((entry) => entry.id === known)).find(isKnown);
+  /** Answering something for this device, by voice or on the screen, ends going through the others. */
+  settle(id: string): void {
+    const entry = this.#known.find((known) => known.id === id);
+    if (entry === undefined || !isIn(this.scope)(entry)) this.#elsewhere = false;
+  }
+
+  after(id: string | null, all: Entry[]): Entry | undefined {
+    const entries = this.inScope(all);
+    const later = this.#known.slice(this.#known.findIndex((known) => known.id === id) + 1);
+    const next = later.map((known) => entries.find((entry) => entry.id === known.id)).find(isKnown);
     return next ?? entries.find((entry) => entry.id !== id);
   }
 
@@ -199,7 +229,8 @@ export const NO_SECRETS =
   "Keys and passwords are never taken by voice. Tell the user so: the card on their screen has a place to enter it. They can also go on without it (action decline).";
 const ON_SCREEN = "It has several questions at once, which the user has to answer on the screen. Tell them so.";
 
-export function describeEntry(entry: Entry, limit = 1500): string {
+export function describeEntry(entry: Entry, { device }: Scope, limit = 1500): string {
+  const isHere = isIn({ device, elsewhere: false })(entry);
   const { kind, text, detail, options, recommended, waiting } = entry;
   const suggested = options.find(({ value }) => value === recommended);
   const choices = options.map(({ label, description }) =>
@@ -209,6 +240,7 @@ export function describeEntry(entry: Entry, limit = 1500): string {
   return [
     `[${entry.id}] ${nameOf(entry)} ${HEADLINES[kind]}: ${excerpt(text, limit)}`,
     detail === null ? "" : `Details: ${excerpt(detail, limit)}`,
+    isHere ? "" : `It can not be done on this device, only on: ${entry.devices.map(nameOfDevice).join(", ")}.`,
     kind === "question" && choices.length > 0
       ? `Options${entry.multiSelect ? ", several can be chosen" : ""}: ${choices.join("; ")}.`
       : "",
@@ -224,12 +256,13 @@ export function describeEntry(entry: Entry, limit = 1500): string {
 
 const LISTED = 8;
 
-export function describeQueue(entries: Entry[]): string {
-  if (entries.length === 0) return "Nothing waits for the user.";
+export function describeQueue(entries: Entry[], scope: Scope): string {
+  const place = placeOf(scope);
+  if (entries.length === 0) return `Nothing waits for the user${place}.`;
   const shown = entries.slice(0, LISTED);
   const count = entries.length === 1 ? "1 thing waits" : `${entries.length} things wait`;
   const some = entries.length > LISTED ? `, the first ${LISTED} are` : "";
-  return `${count} for the user, the most urgent first${some}:\n${shown.map((entry) => describeEntry(entry, 500)).join("\n\n")}`;
+  return `${count} for the user${place}, the most urgent first${some}:\n${shown.map((entry) => describeEntry(entry, scope, 500)).join("\n\n")}`;
 }
 
 const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();

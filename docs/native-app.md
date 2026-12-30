@@ -47,7 +47,7 @@ All times are milliseconds since 1970 on the clock of the device with the page. 
 | Command | |
 | --- | --- |
 | `version` | 1. It changes when something here stops working as described. |
-| `start()` | Starts a call. Does nothing during one. |
+| `start({ device })` | Starts a call. Does nothing during one. `device` is optional; see [Devices](#devices). |
 | `setMuted(muted)` | |
 | `hangUp()` | |
 | `sendText(text)` | Says something in writing. Answers `false` if no call is connected. It appears in `lines`. |
@@ -59,6 +59,12 @@ All times are milliseconds since 1970 on the clock of the device with the page. 
 | `openSettings()` | Opens the plugin's settings in the page. |
 
 `voices()` and `setVoice()` reject when the server refuses or is out of reach.
+
+## Devices
+
+Some of what waits for the user can only be done on one kind of device, which the Decisions plugin's `listQueue` says in `devices`. Pass the one the user talks on, for example `start({ device: "car" })`: `iphone`, `ipad`, `mac`, `vision`, `watch` or `car`. The voice then counts and goes through only what can be done there or anywhere, and speaks of the rest when the user asks. In CarPlay that is `car`, not `iphone`.
+
+Without `device`, or with one that isn't in this list, the voice leaves nothing out. It holds for one call, so pass it each time. An app that opens the plugin's WebSocket itself sends the same field in its `start` message.
 
 ## Keys and passwords
 

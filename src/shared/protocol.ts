@@ -1,5 +1,6 @@
 import type { ProviderId } from "../server/providers.ts";
 import { z } from "zod";
+import { deviceSchema } from "./devices.ts";
 
 /** Tells open settings pages to read the spending again. */
 export const SPENDING_CHANNEL = "spending";
@@ -11,7 +12,13 @@ export const viewSchema = z.object({
 export type View = z.infer<typeof viewSchema>;
 
 export const clientMessageSchema = z.discriminatedUnion("type", [
-  z.object({ type: z.literal("start"), view: viewSchema, showsCards: z.boolean().default(false) }),
+  z.object({
+    type: z.literal("start"),
+    view: viewSchema,
+    showsCards: z.boolean().default(false),
+    /** What the user talks on. One that is not known here counts as not given, so that the call still starts. */
+    device: deviceSchema.nullable().default(null).catch(null),
+  }),
   z.object({ type: z.literal("view"), view: viewSchema }),
   z.object({
     type: z.literal("heard"),
@@ -41,6 +48,7 @@ export const clientMessageSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("stop") }),
 ]);
 export type ClientMessage = z.input<typeof clientMessageSchema>;
+export type Start = Extract<z.output<typeof clientMessageSchema>, { type: "start" }>;
 
 /** What the voice speaks about: a thread, or one of the things that wait in it. */
 export interface Subject {
