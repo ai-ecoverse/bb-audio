@@ -27,14 +27,15 @@ Then open **Settings → Audio**, choose a provider and add its API key (see [Se
 
 ## Talk, mute, hang up
 
-Press the microphone button, or <kbd>⌥</kbd><kbd>V</kbd> (<kbd>Alt</kbd><kbd>V</kbd>), to start talking. Press it again to mute and unmute. Say goodbye or ask the voice to hang up. You can also press the cross. Drag the control anywhere; it remembers the place. Change the shortcut in **Settings → Keyboard**.
+Press the microphone button, or <kbd>⌥</kbd><kbd>V</kbd> (<kbd>Alt</kbd><kbd>V</kbd>), to start talking. During a call, the small microphone or the same shortcut mutes and unmutes. Say goodbye or ask the voice to hang up. You can also press the cross. Drag the control anywhere; it remembers the place. Change the shortcut in **Settings → Keyboard**.
 
-While a call is open, the control shows the last few lines of the conversation, the provider, how long the call has lasted and what it has cost so far.
+During a call, a drop of quicksilver shows what the voice is doing: it takes in what you say, runs around as a ring while it works, and moves with its own voice when it speaks. It holds still if your system asks for reduced motion. The control also shows the last few lines of the conversation, the provider, how long the call has lasted and what it has cost so far.
 
 | | Dark | Light |
 | --- | --- | --- |
 | Idle | ![Idle](docs/screenshots/control-idle-dark.png) | ![Idle](docs/screenshots/control-idle-light.png) |
 | Listening | ![Listening](docs/screenshots/control-listening-dark.png) | ![Listening](docs/screenshots/control-listening-light.png) |
+| Working | ![Working](docs/screenshots/control-working-dark.png) | ![Working](docs/screenshots/control-working-light.png) |
 | Speaking | ![Speaking](docs/screenshots/control-speaking-dark.png) | ![Speaking](docs/screenshots/control-speaking-light.png) |
 | Muted | ![Muted](docs/screenshots/control-muted-dark.png) | ![Muted](docs/screenshots/control-muted-light.png) |
 
@@ -108,7 +109,7 @@ bb plugin install .
 
 The tests use fake providers and need no keys.
 
-The screenshots come from a separate bb instance with invented projects and threads. Its voice provider was the test suite's fake session, so no provider was called: the spoken lines were scripted, while the control, the tools, the navigation and the commands were the plugin's own.
+The screenshots come from a separate bb instance with invented projects and threads. Its voice provider was the test suite's fake session, so no provider was called: the spoken lines were scripted, while the control, the tools, the navigation and the commands were the plugin's own. The control in them was later drawn again, by the plugin's own code, on the same screens.
 
 ## License
 
