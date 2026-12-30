@@ -42,7 +42,7 @@ const TEAL = entry("q1", "question", "Harbor", {
 const KEY = entry("k1", "secret", "Cedar", { text: "Key for the payment tests" });
 const MERGE = entry("r1", "ready", "Lantern", { short: "Merge #212" });
 
-async function setup(all: unknown[] = [TEAL, KEY, MERGE], showsCards = true) {
+async function setup(all: unknown[] = [TEAL, KEY, MERGE], showsCards = true, device?: string) {
   const provider = fakeProvider();
   const held = new Map<string, string>();
   const rpc = vi.fn(async ({ method, input }: { method: string; input: Record<string, unknown> }) => {
@@ -73,7 +73,7 @@ async function setup(all: unknown[] = [TEAL, KEY, MERGE], showsCards = true) {
   const messages = () =>
     socket.sent.filter((data) => typeof data === "string").map((data) => JSON.parse(data) as ServerMessage);
   const tell = (message: unknown) => socket.receive(JSON.stringify(message));
-  await tell({ type: "start", view: { threadId: null, projectId: null }, showsCards });
+  await tell({ type: "start", view: { threadId: null, projectId: null }, showsCards, device });
   await vi.waitFor(() => expect(provider.sessions[0]).toBeDefined());
   const session = provider.sessions[0]!;
   session.push({ type: "session_start", sessionId: "s" });
@@ -191,4 +191,70 @@ test("checks something off, also when its card was written anew meanwhile", asyn
   await use("answer_decision", { decision: "card:thr_harbor:2", action: "done" });
   expect(sentAnswers()).toEqual([{ entryId: "card:thr_harbor:2", holdSeconds: 5, action: "done" }]);
   expect((await use("open_decision", { decision: "Lantern" })).text).toContain("[r1] Lantern");
+});
+
+const APP = entry("card:thr_fern:1", "loose", "Fern", { text: "Update the app in TestFlight", devices: ["iphone", "ipad"] });
+const CARPLAY = entry("c1", "loose", "Quill", { text: "Try the call in the car", devices: ["car"] });
+const BUILD = entry("b1", "loose", "Moss", { text: "Look at the build", devices: ["mac"] });
+
+test("counts and goes through only what is for the device of the talk", async () => {
+  const { use, tell, last, session } = await setup([APP, TEAL, BUILD, CARPLAY, MERGE], true, "car");
+  expect(session.context.instructions).toContain("on this device: car.");
+  const list = await use("list_decisions");
+  expect(list.text).toContain("3 things wait for the user on this device");
+  expect(list.text).not.toMatch(/Fern|Moss|TestFlight|other device/);
+  expect(last("subject")).toMatchObject({ subject: { entryId: "q1" } });
+  expect((await use("list_decisions", { thread: "" })).text).not.toContain("Fern");
+
+  const answered = await use("answer_decision", { decision: "current", action: "answer", choice: "Teal" });
+  expect(answered.text).toContain("Next: [c1] Quill");
+  expect((await use("open_decision", { decision: "next" })).text).toContain("[r1] Lantern");
+  const unknown = await use("open_decision", { decision: "TestFlight" });
+  expect(unknown.isError).toBe(true);
+  expect(unknown.text).not.toContain("Fern");
+  await tell({ type: "answered", entryId: "r1", label: "Merge", isUndone: false });
+  await vi.waitFor(() => expect(session.named("inject")).toHaveLength(1));
+  expect(session.named("inject")[0]![0]).toContain("Next: [c1] Quill");
+});
+
+test("goes through what is for other devices only when asked, and then comes back", async () => {
+  const { use, last, sentAnswers, session } = await setup([APP, BUILD, MERGE], true, "watch");
+  const list = session.context.tools.find(({ name }) => name === "list_decisions");
+  expect(JSON.stringify(list)).toContain("other_devices");
+  const others = await use("list_decisions", { where: "other_devices" });
+  expect(others.text).toContain("2 things wait for the user on other devices");
+  expect(others.text).toContain("only on: iPhone, iPad.");
+  expect(others.text).not.toContain("Lantern");
+  expect(last("subject")).toMatchObject({ subject: { entryId: APP.id } });
+
+  const done = await use("answer_decision", { decision: "current", action: "done" });
+  expect(sentAnswers()).toEqual([{ entryId: APP.id, holdSeconds: 5, action: "done" }]);
+  expect(done.text).toContain("Next: [b1] Moss");
+  expect((await use("open_decision", { decision: "next" })).text).toBe("Nothing else waits for the user on other devices.");
+  expect((await use("answer_decision", { decision: "b1", action: "done" })).text).toContain(
+    "Nothing else waits for the user on other devices.",
+  );
+  expect((await use("list_decisions")).text).toContain("1 thing waits for the user on this device");
+
+  await use("take_back_answer");
+  expect((await use("open_decision", { decision: "b1" })).text).toContain("only on: Mac.");
+  expect((await use("open_decision", { decision: "next" })).text).toContain("[r1] Lantern");
+});
+
+test("does not offer another device's entry in place of one that is gone", async () => {
+  const HERE = entry("card:thr_fern:0", "loose", "Fern", { threadId: "thr_fern", text: "Read the notes" });
+  const { use, all } = await setup([HERE, { ...APP, threadId: "thr_fern" }], true, "mac");
+  await use("list_decisions");
+  all.shift();
+  const late = await use("answer_decision", { decision: HERE.id, action: "done" });
+  expect(late.isError).toBe(true);
+  expect(late.text).toContain("Nothing waits for the user on this device.");
+  expect(late.text).not.toContain("TestFlight");
+});
+
+test.each([undefined, null, "fridge", 7])("leaves nothing out when the device is %s", async (device) => {
+  const { use, session } = await setup([APP, BUILD, MERGE], true, device as string | undefined);
+  expect((await use("list_decisions")).text).toContain("3 things wait for the user, the most urgent first");
+  expect(session.context.instructions).not.toContain("# Other devices");
+  expect(JSON.stringify(session.context.tools)).not.toContain("other_devices");
 });

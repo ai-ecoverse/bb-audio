@@ -18,7 +18,7 @@ import { openSpending } from "./src/server/spending.ts";
 import { titleOf } from "./src/server/threads.ts";
 import { sampleResponder, type Voice, voicesOf } from "./src/server/voices.ts";
 import { MICROPHONE_WORKLET } from "./src/shared/microphone-worklet.ts";
-import { clientMessageSchema, type ServerMessage, SPENDING_CHANNEL, type View } from "./src/shared/protocol.ts";
+import { clientMessageSchema, type ServerMessage, SPENDING_CHANNEL, type Start } from "./src/shared/protocol.ts";
 
 const providerId = z.enum(PROVIDERS);
 const voiceChoice = z.object({ provider: providerId, voice: z.string().min(1).max(200) }).strict();
@@ -122,13 +122,13 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
       return keys[provider]?.trim() ?? "";
     };
 
-    async function converse(page: Page, view: View, showsCards: boolean) {
+    async function converse(page: Page, { view, showsCards, device }: Start) {
       const values = await settings.get();
       const provider = providers[values.provider as ProviderId];
       const [apiKey, voice, queue, weekBefore] = await Promise.all([
         keyOf(provider.id),
         chosenVoice(provider.id),
-        Queue.open(bb.sdk),
+        Queue.open(bb.sdk, device),
         spending.summary().then(
           ({ week }) => week.cost,
           () => null,
@@ -157,14 +157,16 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
         instructions: voiceInstructions(values.instructions, {
           callsTools: provider.callsTools,
           hasQueue: queue !== null,
+          device,
         }),
-        backendInstructions: backendInstructions(values.instructions, queue !== null),
+        backendInstructions: backendInstructions(values.instructions, { hasQueue: queue !== null, device }),
         memory,
         runCli: runCli ?? bbCli(bb.server.loopbackBaseUrl),
         idleMs: values.idleMinutes * 60_000,
         view,
         queue,
         showsCards,
+        device,
         weekBefore,
         onSpent: (paid) => void pay(provider.id, paid),
         onEnd: () => {
@@ -213,8 +215,7 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
                 if (open()) socket.close(1000, "ended");
               },
             },
-            parsed.data.view,
-            parsed.data.showsCards,
+            parsed.data,
           );
           if (gone) void conversation?.end("user");
         },

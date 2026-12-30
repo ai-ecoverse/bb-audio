@@ -53,8 +53,8 @@ function setup() {
   const services: NativeVoiceServices = { voices: vi.fn(), setVoice: vi.fn(), openSettings: vi.fn() };
   const leave = showInApp(voice, app, services);
   const server = (message: ServerMessage) => socket.onmessage({ data: JSON.stringify(message) });
-  const start = async () => {
-    app.controls!.start();
+  const start = async (options?: { device?: "car" }) => {
+    app.controls!.start(options);
     await vi.waitFor(() => expect(app.call?.state).toBe("connecting"));
     await vi.waitFor(() => expect(socket.onopen()).toBeUndefined());
     socket.readyState = WebSocket.OPEN;
@@ -128,4 +128,14 @@ test("tells an ended call from a failed one", async () => {
   await vi.waitFor(() =>
     expect(app.call).toMatchObject({ state: "failed", reason: "Add your key", needsSettings: true }),
   );
+});
+
+test("passes on what the user talks on, for that call only", async () => {
+  const { app, sent, start } = setup();
+  const starts = () => sent.filter((message) => (message as { type?: string }).type === "start");
+  await start({ device: "car" });
+  expect(starts().at(-1)).toMatchObject({ device: "car", showsCards: true });
+  app.controls!.hangUp();
+  await start();
+  expect(starts().at(-1)).not.toHaveProperty("device");
 });

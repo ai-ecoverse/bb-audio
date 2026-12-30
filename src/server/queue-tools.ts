@@ -1,4 +1,5 @@
 import { ACTIONS, belongsTo, describeEntry, describeQueue, type Entry, nameOf, type Queue, replyTo } from "./queue.ts";
+import { placeOf } from "./devices.ts";
 import type { Outcome, ToolHost, VoiceTool } from "./tools.ts";
 
 const failed = (text: string): Outcome => ({ text, ok: false });
@@ -17,13 +18,14 @@ function find(queue: Queue, entries: Entry[], spoken = "current"): Entry | undef
  * An agent can write its card anew while the user talks about it, and then its
  * entries have other ids. What the thread waits for now lets the voice go on at once.
  */
-function missing(entries: Entry[], spoken = ""): Outcome {
+function missing(queue: Queue, all: Entry[], spoken = ""): Outcome {
+  const entries = queue.inScope(all);
   const threadId = /thr_\w+/.exec(spoken)?.[0];
   const same = threadId === undefined ? [] : entries.filter((entry) => belongsTo(entry, threadId));
   return failed(
     same.length > 0
-      ? `Not done: that changed meanwhile. If one of these is the same thing, call again with its id. ${describeQueue(same)}`
-      : `Not done: nothing waits under "${spoken}". Use an id in square brackets. ${describeQueue(entries)}`,
+      ? `Not done: that changed meanwhile. If one of these is the same thing, call again with its id. ${describeQueue(same, queue.scope)}`
+      : `Not done: nothing waits under "${spoken}". Use an id in square brackets. ${describeQueue(entries, queue.scope)}`,
   );
 }
 
@@ -34,22 +36,37 @@ export async function bringUp(host: ToolHost, queue: Queue, entry: Entry | undef
   await host.ui({ kind: "thread", threadId: entry.threadId }).catch(() => undefined);
 }
 
-export async function listQueue(host: ToolHost, queue: Queue, threadId: string | null): Promise<Outcome> {
+export async function listQueue(
+  host: ToolHost,
+  queue: Queue,
+  threadId: string | null,
+  elsewhere: boolean,
+): Promise<Outcome> {
   const all = await queue.entries();
   queue.remember(all);
-  const entries = threadId === null ? all : all.filter((entry) => belongsTo(entry, threadId));
+  queue.turnTo(elsewhere);
+  const { scope } = queue;
+  const entries = queue.inScope(all).filter((entry) => threadId === null || belongsTo(entry, threadId));
   if (threadId !== null && entries.length === 0) {
+    queue.turnTo(false);
     return {
-      text: "Nothing in this thread waits for the user. Its latest reply can still say more: read_thread.",
+      text: `Nothing in this thread waits for the user${placeOf(scope)}. Its latest reply can still say more: read_thread.`,
       ok: true,
     };
   }
   await bringUp(host, queue, entries[0]);
-  return { text: describeQueue(entries), ok: true };
+  return { text: describeQueue(entries, scope), ok: true };
 }
 
-const goOn = (next: Entry | undefined): string =>
-  next === undefined ? "Nothing else waits for the user." : `Next: ${describeEntry(next)}`;
+const nothingElse = ({ scope }: Queue): string => `Nothing else waits for the user${placeOf(scope)}.`;
+
+/** Goes to what comes after an entry that is settled, and says what that is. */
+async function goOn(host: ToolHost, queue: Queue, entryId: string, entries: Entry[]): Promise<string> {
+  const next = queue.after(entryId, entries);
+  const text = next === undefined ? nothingElse(queue) : `Next: ${describeEntry(next, queue.scope)}`;
+  await bringUp(host, queue, next);
+  return text;
+}
 
 export const queueTools = (queue: Queue): Record<string, VoiceTool> => ({
   open_decision: {
@@ -65,10 +82,10 @@ export const queueTools = (queue: Queue): Record<string, VoiceTool> => ({
       const entry = isNext ? queue.after(queue.current, entries) : find(queue, entries, args.decision);
       queue.remember(entries);
       if (entry === undefined) {
-        return isNext ? failed("Nothing else waits for the user.") : missing(entries, args.decision);
+        return isNext ? failed(nothingElse(queue)) : missing(queue, entries, args.decision);
       }
       await bringUp(host, queue, entry);
-      return { text: describeEntry(entry), ok: true };
+      return { text: describeEntry(entry, queue.scope), ok: true };
     },
   },
   answer_decision: {
@@ -93,7 +110,7 @@ export const queueTools = (queue: Queue): Record<string, VoiceTool> => ({
       const before = await queue.entries();
       queue.remember(before);
       const entry = find(queue, before, args.decision);
-      if (entry === undefined) return missing(before, args.decision);
+      if (entry === undefined) return missing(queue, before, args.decision);
       if (entry.kind === "secret" && args.action !== "decline") await bringUp(host, queue, entry);
       const given = await queue.answer(
         entry,
@@ -102,9 +119,7 @@ export const queueTools = (queue: Queue): Record<string, VoiceTool> => ({
       if (given.undoMs > 0) host.answered(given);
       const label = `${given.label}, to ${given.to}`;
       const rest = await queue.entries().catch(() => before);
-      const next = queue.after(entry.id, rest);
-      await bringUp(host, queue, next);
-      return { text: `Answered: ${label}. ${goOn(next)}`, label, ok: true };
+      return { text: `Answered: ${label}. ${await goOn(host, queue, entry.id, rest)}`, label, ok: true };
     },
   },
   take_back_answer: {
@@ -140,7 +155,5 @@ export async function noteScreenAnswer(
     const who = entry === undefined ? "" : ` to ${nameOf(entry)}`;
     return `The user took back their answer${who} on the screen. It waits again. Say only "Taken back."`;
   }
-  const next = queue.after(entryId, entries);
-  await bringUp(host, queue, next);
-  return `The user just answered on the screen themselves: ${label}. That one is settled. ${goOn(next)} Tell the user about the next one now, in one short sentence.`;
+  return `The user just answered on the screen themselves: ${label}. That one is settled. ${await goOn(host, queue, entryId, entries)} Tell the user about the next one now, in one short sentence.`;
 }

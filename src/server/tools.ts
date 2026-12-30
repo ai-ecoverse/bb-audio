@@ -1,5 +1,6 @@
 import type { BbPluginApi } from "@get-bb/plugin-sdk";
 import type { Tool } from "@earendil-works/pi-ai";
+import type { Device } from "../shared/devices.ts";
 import type { Subject, UiCommand, View } from "../shared/protocol.ts";
 import {
   commandGroups,
@@ -44,6 +45,8 @@ export interface ToolHost {
   queue: Queue | null;
   /** The page's app shows the card of what is being talked about. */
   showsCards: boolean;
+  /** What the user talks on, or null where that is not known. */
+  device: Device | null;
   /** What the conversation is about from now on. */
   about(subject: Subject | null): void;
   answered(answer: GivenAnswer): void;
@@ -130,19 +133,28 @@ async function withThread(
 }
 
 /** What the user would otherwise ask next about a thread that just opened. */
-async function briefing(sdk: Sdk, { id }: Thread): Promise<string> {
+async function briefing({ sdk, device }: ToolHost, { id }: Thread): Promise<string> {
   const [reply, waiting] = await Promise.all([
     sdk.threads.output({ threadId: id }).then(
       ({ output }) => (output === null ? "It has not replied yet." : `Latest reply:\n${excerpt(output, 3000)}`),
       () => "Its latest reply could not be read.",
     ),
-    listDecisions(sdk).then(
+    listDecisions(sdk, { device, elsewhere: false }).then(
       (all) => all.find(({ threadId }) => threadId === id)?.asks ?? [],
       () => [],
     ),
   ]);
   return waiting.length === 0 ? reply : `Waits for the user:\n${waiting.join("\n")}\n${reply}`;
 }
+
+const OTHER_DEVICES = "other_devices";
+
+/** Only offered in a talk that knows its device; elsewhere nothing is left out. */
+const WHERE = {
+  type: "string",
+  enum: ["this_device", OTHER_DEVICES],
+  description: `Leave out for what can be done on the device the user talks on. ${OTHER_DEVICES}: only what can not be done there. Use that only when the user asks about other devices, or about something in particular that is not in the usual list.`,
+};
 
 export const voiceTools: Record<string, VoiceTool> = {
   show_thread: {
@@ -157,7 +169,7 @@ export const voiceTools: Record<string, VoiceTool> = {
         async (thread) => {
           await host.ui({ kind: "thread", threadId: thread.id });
           return {
-            text: `Now showing ${describe(thread)}.\n${await briefing(host.sdk, thread)}`,
+            text: `Now showing ${describe(thread)}.\n${await briefing(host, thread)}`,
             label: `Opened ${titleOf(thread)}`,
             ok: true,
           };
@@ -236,18 +248,19 @@ export const voiceTools: Record<string, VoiceTool> = {
     properties: { thread: { ...THREAD, description: `${THREAD.description} Leave out for all threads.` } },
     required: [],
     run(args, host) {
-      const { queue } = host;
+      const { queue, device } = host;
+      const scope = { device, elsewhere: device !== null && args.where === OTHER_DEVICES };
       if (!args.thread?.trim()) {
-        if (queue !== null) return listQueue(host, queue, null);
-        return listDecisions(host.sdk).then((all) => ({ text: decisionsFor(all, null), ok: true }));
+        if (queue !== null) return listQueue(host, queue, null, scope.elsewhere);
+        return listDecisions(host.sdk, scope).then((all) => ({ text: decisionsFor(all, null, scope), ok: true }));
       }
       return withThread(
         args,
         host,
         async (thread) =>
           queue === null
-            ? { text: decisionsFor(await listDecisions(host.sdk), thread.id), ok: true }
-            : listQueue(host, queue, thread.id),
+            ? { text: decisionsFor(await listDecisions(host.sdk, scope), thread.id, scope), ok: true }
+            : listQueue(host, queue, thread.id, scope.elsewhere),
         { guess: true },
       );
     },
@@ -500,13 +513,18 @@ export const voiceTools: Record<string, VoiceTool> = {
 const toolsWith = (queue: Queue | null): Record<string, VoiceTool> =>
   queue === null ? voiceTools : { ...voiceTools, ...queueTools(queue) };
 
-export const toolDefinitions = (queue: Queue | null): Tool[] =>
+export const toolDefinitions = (queue: Queue | null, device: Device | null): Tool[] =>
   Object.entries(toolsWith(queue)).map(
     ([name, { description, properties, required }]) =>
       ({
         name,
         description,
-        parameters: { type: "object", properties, required, additionalProperties: false },
+        parameters: {
+          type: "object",
+          properties: name === "list_decisions" && device !== null ? { ...properties, where: WHERE } : properties,
+          required,
+          additionalProperties: false,
+        },
       }) as unknown as Tool,
   );
 

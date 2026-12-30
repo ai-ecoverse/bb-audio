@@ -13,6 +13,8 @@ Starting a thread needs no confirmation: "start a thread", "kick off" or "have a
 
 With a version of the Decisions plugin that has an answer queue, the voice goes through what waits for the user one by one, in the plugin's order, and answers for them: options, own words, permissions, plans, next steps and loose ends. Saying that one did or tried something from that list checks it off. An answer goes out after five seconds; "undo" takes it back until then. Without the queue it reads what waits and passes answers on as messages. It never takes keys or passwords: the thread or the app has a form for them. Several questions at once have to be answered on the screen.
 
+An app that shows the call can say which device the user talks on. The voice then leaves out what the Decisions plugin lists only for other devices, and speaks of it when the user asks, for example "what waits on my other devices?". The page's own button names no device, so there the voice leaves nothing out.
+
 For everything else the voice runs `bb` commands, without asking for confirmation. It refuses those that print a credential: `bb access pair`, `bb plugin token` and `bb connect machine-code`. `bb plugin logs audio` shows which tool ran and for how long, but not its arguments.
 
 ## Settings

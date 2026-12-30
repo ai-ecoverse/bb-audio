@@ -1,3 +1,6 @@
+import type { Device } from "../shared/devices.ts";
+import { nameOfDevice } from "./devices.ts";
+
 const TODAY = new Intl.DateTimeFormat("en", { dateStyle: "full" });
 
 const GOODBYE = "When the user says goodbye to you or asks to hang up";
@@ -29,6 +32,14 @@ const DECIDING = `# What waits for the user
 - "Later", "skip" or "next": open_decision with "next". "No, wait" or "undo" right after an answer: take_back_answer.
 - Never take a key, password or token by voice, and never repeat one or pass it on. If the user starts to say one, stop them: you can't take that by voice, and the card on their screen can.`;
 
+const onDevice = (device: Device | null): string =>
+  device === null
+    ? ""
+    : `# Other devices
+- The user talks to you on this device: ${nameOfDevice(device)}. Some things that wait for them can only be done on another one, and list_decisions leaves those out. Count and name only what it gives you, and do not bring up other devices yourself.
+- When the user asks what waits on other devices, or for something in particular that is not in the list: list_decisions with where "other_devices". Say how many there are, and read them if the user wants that.
+- When the user says that they did something which is not in the list, look there too before you check it off. Never answer or check off anything for another device unless the user means that very thing.`;
+
 const fromUser = (extra: string): string =>
   extra.trim() === "" ? "" : `# From the user's settings\n${extra.trim()}`;
 
@@ -41,7 +52,7 @@ const UNFINISHED =
 /** What the model that speaks is told; tools carry their own descriptions. */
 export function voiceInstructions(
   extra: string,
-  { callsTools, hasQueue }: { callsTools: boolean; hasQueue: boolean },
+  { callsTools, hasQueue, device }: { callsTools: boolean; hasQueue: boolean; device: Device | null },
   now = new Date(),
 ): string {
   return sections(
@@ -57,6 +68,7 @@ export function voiceInstructions(
 - When you hear only noise, or people who are not talking to you, stay silent.`,
     acting(callsTools),
     hasQueue ? DECIDING : "",
+    onDevice(device),
     fromUser(extra),
   );
 }
@@ -65,7 +77,11 @@ export function voiceInstructions(
  * OpenAI and Meta hand requests to a second model that calls the tools. It
  * never speaks, and rules about staying silent would make it answer nothing.
  */
-export function backendInstructions(extra: string, hasQueue: boolean, now = new Date()): string {
+export function backendInstructions(
+  extra: string,
+  { hasQueue, device }: { hasQueue: boolean; device: Device | null },
+  now = new Date(),
+): string {
   return sections(
     `You carry out what the user of bb asks for by voice. bb is an app where the user runs coding agents in threads that belong to projects. Another model, DoubbleV, talks to the user and says your answer aloud. Today is ${TODAY.format(now)}.`,
     `# Requests
@@ -74,6 +90,7 @@ export function backendInstructions(extra: string, hasQueue: boolean, now = new 
 - Once a tool has done what was asked, stop and answer.`,
     acting(true),
     hasQueue ? DECIDING : "",
+    onDevice(device),
     `# Answers
 - Answer in one or two plain sentences that can be said aloud, in the user's language, without markdown, ids or URLs. After an action, a word or two: "Sent.", or "Typed." for dictated text, which is not sent. After show_thread, one sentence on how the thread stands: what it needs from the user if anything does, otherwise whether it is still working or what it last reported.
 - For a list, say how many there are and name at most three, shortening long titles.`,
