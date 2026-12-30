@@ -2,6 +2,7 @@ import { type BbPluginApi, defineRpcContract } from "@get-bb/plugin-sdk";
 import { z } from "zod";
 import { bbCli, type RunCli } from "./src/server/commands.ts";
 import { Conversation, type Page } from "./src/server/conversation.ts";
+import { coverOf, coverSchema } from "./src/server/covers.ts";
 import { backendInstructions, voiceInstructions } from "./src/server/instructions.ts";
 import { openMemory } from "./src/server/memory.ts";
 import {
@@ -39,6 +40,12 @@ export const rpcContract = defineRpcContract({
     experimental_description: "Choose the voice for a provider, from the next conversation on.",
     input: voiceChoice,
     output: z.object({ ok: z.literal(true) }),
+  },
+  cover: {
+    experimental_description:
+      "A thread's colour and its own best pictures, which the orb mirrors. Null without the Decisions plugin.",
+    input: z.object({ threadId: z.string().min(1) }).strict(),
+    output: coverSchema.nullable(),
   },
   spending: {
     experimental_description: "What voice conversations and samples have cost, in US dollars.",
@@ -261,6 +268,7 @@ export function createPlugin(connect: Connect = connectProvider, runCli?: RunCli
         await bb.storage.kv.set(`voice.${provider}`, voice);
         return { ok: true as const };
       },
+      cover: ({ threadId }) => coverOf(bb.sdk, threadId),
       spending: async () => {
         const { providers: paid, ...sums } = await spending.summary();
         return { ...sums, providers: paid.map(({ id, ...rest }) => ({ name: providers[id].name, ...rest })) };
