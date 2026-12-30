@@ -1,6 +1,7 @@
 import { expect, test, vi } from "vitest";
 import { decisionsFor, listDecisions } from "../src/server/decisions.ts";
 import { isIn, type Scope } from "../src/server/devices.ts";
+import { deviceSchema } from "../src/shared/devices.ts";
 
 const here = (device: Scope["device"]): Scope => ({ device, elsewhere: false });
 
@@ -11,6 +12,28 @@ test("a thing is for the devices it names, and for all when it names none", () =
   expect(count({ device: null, elsewhere: true })).toBe(0);
   expect(items.filter(isIn(here("car")))).toEqual([{}, { devices: [] }, { devices: ["ipad", "car"] }]);
   expect(items.filter(isIn({ device: "car", elsewhere: true }))).toEqual([{ devices: ["iphone"] }, { devices: ["glasses"] }]);
+});
+
+test.each([
+  ["iphone", ["iphone", "watch", "car"]],
+  ["ipad", ["ipad"]],
+  ["mac", ["mac"]],
+  ["vision", ["vision"]],
+  ["watch", ["watch"]],
+  ["car", ["car"]],
+] as const)("on %s counts what is for %j", (device, counted) => {
+  const items = deviceSchema.options.map((name) => ({ devices: [name] }));
+  const names = (scope: Scope) => items.filter(isIn(scope)).flatMap(({ devices }) => devices);
+  expect(names(here(device)).toSorted()).toEqual([...counted].toSorted());
+  expect(names({ device, elsewhere: true })).toEqual(
+    deviceSchema.options.filter((name) => !(counted as readonly string[]).includes(name)),
+  );
+});
+
+test("an item for several devices counts when one of them does", () => {
+  expect(isIn(here("iphone"))({ devices: ["watch", "car"] })).toBe(true);
+  expect(isIn(here("iphone"))({ devices: ["mac", "car"] })).toBe(true);
+  expect(isIn(here("iphone"))({ devices: ["mac", "ipad"] })).toBe(false);
 });
 
 test("cards are read by the same rule without a queue", async () => {
