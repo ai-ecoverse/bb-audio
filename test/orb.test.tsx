@@ -4,14 +4,14 @@ import { act, cleanup, screen } from "@testing-library/react";
 import { readFileSync } from "node:fs";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 import { orbState, statusText } from "../src/client/orb-state.ts";
+import signs from "../src/client/orb/signs.ts";
 import stills from "../src/client/orb/stills.ts";
 import type { VoiceState } from "../src/client/voice-client.ts";
 import { orbModules } from "../scripts/orb-modules.mjs";
+import { fakeTalk, LIVE } from "./fake-talk.ts";
 
 installTestPluginRuntime();
 const { voice, VoiceOverlay } = await import("../src/client/overlay.tsx");
-
-const LIVE = { phase: "live", muted: false, thinking: false } as const;
 
 test("the orb shows one thing at a time, and the word says the same", () => {
   const all = { muted: true, thinking: true };
@@ -35,8 +35,19 @@ test("the generated modules hold the shader and the pictures as they are", () =>
 
 /** The frames asked for and not yet drawn. */
 const frames = new Map<number, FrameRequestCallback>();
-let state: VoiceState;
-let listeners: Set<() => void>;
+let now: number;
+let change: ReturnType<typeof fakeTalk>;
+
+/** Lets the time pass, a frame every 16 ms. */
+const play = (ms: number) =>
+  act(async () => {
+    for (const end = now + ms; now < end; ) {
+      now += 16;
+      const due = [...frames.values()];
+      frames.clear();
+      for (const draw of due) draw(now);
+    }
+  });
 
 /** WebGL that accepts everything. */
 function fakeWebGl() {
@@ -48,12 +59,6 @@ function fakeWebGl() {
   return { loseContext };
 }
 
-const change = (next: Partial<VoiceState>) =>
-  act(() => {
-    state = { ...state, ...next };
-    for (const listener of listeners) listener();
-  });
-
 function setHidden(hidden: boolean) {
   vi.spyOn(document, "hidden", "get").mockReturnValue(hidden);
   act(() => void document.dispatchEvent(new Event("visibilitychange")));
@@ -63,9 +68,10 @@ const picture = () => document.querySelector("img")?.getAttribute("src");
 
 beforeEach(() => {
   let id = 0;
+  now = 1000;
   frames.clear();
-  listeners = new Set();
-  state = { ...voice.state(), ...LIVE };
+  change = fakeTalk(voice, { phase: "idle" });
+  vi.spyOn(performance, "now").mockImplementation(() => now);
   vi.stubGlobal("requestAnimationFrame", (draw: FrameRequestCallback) => {
     id += 1;
     frames.set(id, draw);
@@ -73,11 +79,6 @@ beforeEach(() => {
   });
   vi.stubGlobal("cancelAnimationFrame", (id: number) => frames.delete(id));
   vi.stubGlobal("matchMedia", () => ({ matches: false }));
-  vi.spyOn(voice, "state").mockImplementation(() => state);
-  vi.spyOn(voice, "subscribe").mockImplementation((listener) => {
-    listeners.add(listener);
-    return () => listeners.delete(listener);
-  });
 });
 afterEach(() => {
   cleanup();
@@ -85,16 +86,19 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-const show = () => renderSlot({ component: VoiceOverlay }, {});
+const show = async (first: Partial<VoiceState> = LIVE) => {
+  renderSlot({ component: VoiceOverlay }, {});
+  await change(first);
+};
 
-test("draws while a talk is open and the page is visible, and only then", () => {
+test("draws while a talk is open and the page is visible, and only then", async () => {
   const { loseContext } = fakeWebGl();
-  state = { ...state, phase: "idle" };
-  show();
+  await show({ phase: "idle" });
   expect(document.querySelector("canvas")).toBeNull();
+  expect(picture()).toBe(signs["sign-day"]);
   expect(frames.size).toBe(0);
 
-  change({ phase: "live" });
+  await change({ phase: "live" });
   expect(document.querySelectorAll("canvas")).toHaveLength(1);
   expect(frames.size).toBeGreaterThan(0);
 
@@ -103,41 +107,62 @@ test("draws while a talk is open and the page is visible, and only then", () => 
   setHidden(false);
   expect(frames.size).toBeGreaterThan(0);
 
-  change({ phase: "idle" });
+  await change({ phase: "idle" });
+  await play(300);
+  expect(document.querySelectorAll("canvas")).toHaveLength(1);
+  await play(200);
   expect(document.querySelector("canvas")).toBeNull();
+  expect(picture()).toBe(signs["sign-day"]);
   expect(frames.size).toBe(0);
   expect(loseContext).toHaveBeenCalledTimes(2);
 });
 
+test("leaves at once when the talk ends or the page hides where nobody sees it", async () => {
+  fakeWebGl();
+  await show();
+  setHidden(true);
+  await change({ phase: "idle" });
+  expect(picture()).toBe(signs["sign-day"]);
+
+  setHidden(false);
+  await change({ phase: "live" });
+  await change({ phase: "idle" });
+  setHidden(true);
+  await vi.waitFor(() => expect(picture()).toBe(signs["sign-day"]));
+  expect(document.querySelector("canvas")).toBeNull();
+});
+
 test("shows a picture of the state where the orb cannot be drawn", async () => {
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
-  show();
+  await show();
   await vi.waitFor(() => expect(picture()).toBe(stills["listening-day"]));
-  change({ thinking: true });
+  await change({ thinking: true });
   expect(picture()).toBe(stills["working-day"]);
   act(() => document.documentElement.classList.add("dark"));
   await vi.waitFor(() => expect(picture()).toBe(stills["working-night"]));
+  await change({ phase: "idle" });
+  expect(picture()).toBe(signs["sign-night"]);
   document.documentElement.classList.remove("dark");
 });
 
 test("shows the picture when the browser takes the drawing away", async () => {
   fakeWebGl();
-  show();
+  await show();
   act(() => void document.querySelector("canvas")!.dispatchEvent(new Event("webglcontextlost")));
   await vi.waitFor(() => expect(picture()).toBe(stills["listening-day"]));
   expect(document.querySelector("canvas")).toBeNull();
 });
 
-test("mutes and hangs up with the buttons at the right", () => {
+test("mutes and hangs up with the buttons at the right", async () => {
   fakeWebGl();
   const toggle = vi.spyOn(voice, "toggle").mockReturnValue();
   const stop = vi.spyOn(voice, "stop").mockReturnValue();
-  show();
+  await show();
   expect(screen.getByRole("region", { name: "Voice conversation" })).toBeTruthy();
   expect(screen.getByRole("status").textContent).toBe("Listening");
   screen.getByRole("button", { name: "Mute", pressed: false }).click();
   expect(toggle).toHaveBeenCalledOnce();
-  change({ muted: true });
+  await change({ muted: true });
   expect(screen.getByRole("status").textContent).toBe("Muted");
   expect(screen.getByRole("button", { name: "Unmute", pressed: true })).toBeTruthy();
   screen.getByRole("button", { name: "Hang up" }).click();

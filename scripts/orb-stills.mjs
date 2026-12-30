@@ -1,4 +1,5 @@
-// Draws src/client/orb/stills/: the frame orb.js shows with Reduce Motion, for each state, by day and night.
+// Draws src/client/orb/stills/: the frame orb.js shows with Reduce Motion, for each state and for the app
+// icon's sign, by day and night.
 // Playwright is no dependency of the plugin. Install it anywhere, with its Chromium, and name that folder:
 //   node scripts/orb-stills.mjs <folder with node_modules/playwright>
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -16,24 +17,24 @@ const source = `data:text/javascript;base64,${Buffer.from(read("orb.js")).toStri
 const SIDE = 56;
 /** No talk is open when it is over, so the control never shows that. */
 const STATES = ["connecting", "listening", "working", "speaking", "muted"];
+/** What each picture is called, and what orb.js is told to draw. */
+const PICTURES = { sign: { isHere: false }, ...Object.fromEntries(STATES.map((state) => [state, { state }])) };
 
 mkdirSync(new URL("stills/", folder), { recursive: true });
 const browser = await chromium.launch();
 try {
   const page = await browser.newPage({ deviceScaleFactor: 2, reducedMotion: "reduce" });
   await page.setContent(`<body style="margin:0;background:none"><canvas style="display:block;width:${SIDE}px;height:${SIDE}px">`);
-  for (const state of STATES) {
+  for (const [name, what] of Object.entries(PICTURES)) {
     for (const ground of ["day", "night"]) {
       const url = await page.evaluate(
-        async ({ source, spec, shader, state, isDay }) => {
+        async ({ source, spec, shader, name, what, isDay }) => {
           const { mount } = await import(source);
           const canvas = document.querySelector("canvas").cloneNode();
           document.querySelector("canvas").replaceWith(canvas);
-          const orb = mount(canvas, { spec, shader, isDay: () => isDay });
+          // It draws at once, and its picture is gone after this frame.
+          const orb = mount(canvas, { spec, shader, ...what, isDay: () => isDay });
           if (orb === null) throw new Error("This browser has no WebGL 2.");
-          orb.set(state);
-          // The orb draws in the next frame, and its picture is gone after that frame.
-          await new Promise((done) => requestAnimationFrame(done));
           const flat = document.createElement("canvas");
           flat.width = flat.height = canvas.width;
           const context = flat.getContext("2d");
@@ -41,12 +42,12 @@ try {
           orb.stop();
           const { data } = context.getImageData(0, 0, flat.width, flat.height);
           const solid = data.filter((value, at) => at % 4 === 3 && value > 200).length;
-          if (solid < data.length / 4 / 10) throw new Error(`The picture for ${state} is blank.`);
+          if (solid < data.length / 4 / 10) throw new Error(`The picture for ${name} is blank.`);
           return flat.toDataURL("image/png");
         },
-        { source, spec: JSON.parse(read("orb.json")), shader: read("orb.shader"), state, isDay: ground === "day" },
+        { source, spec: JSON.parse(read("orb.json")), shader: read("orb.shader"), name, what, isDay: ground === "day" },
       );
-      writeFileSync(new URL(`stills/${state}-${ground}.png`, folder), Buffer.from(url.split(",")[1], "base64"));
+      writeFileSync(new URL(`stills/${name}-${ground}.png`, folder), Buffer.from(url.split(",")[1], "base64"));
     }
   }
 } finally {

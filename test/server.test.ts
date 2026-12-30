@@ -247,6 +247,27 @@ test("reads decision cards, and falls back to bb's own pending questions", async
   expect(answer(session, 2)).toMatch(/^Nothing in this thread/);
 });
 
+test("the orb mirrors a thread's own pictures, and nothing without the Decisions plugin", async () => {
+  const { harness, decisions } = await setup();
+  const cover = () => harness.behavior.callRpc("cover", { threadId: "thr_k1" });
+  expect(await cover()).toBeNull();
+
+  const pictures = ["readme", "hand", "user", "repo", "shown", "agent"].map((from) => ({ hash: `of-${from}`, from }));
+  decisions.mockImplementation(async () => ({
+    picturePath: "/covers?hash=",
+    covers: [{ threadId: "thr_k1", hue: 210, pictures }],
+  }));
+  expect(await cover()).toEqual({
+    hue: 210,
+    pictures: ["/covers?hash=of-hand", "/covers?hash=of-user", "/covers?hash=of-shown"],
+  });
+  expect(decisions).toHaveBeenLastCalledWith(
+    expect.objectContaining({ pluginId: "decisions", method: "listCovers", input: { threadIds: ["thr_k1"] } }),
+  );
+  decisions.mockImplementation(async () => ({ picturePath: "/covers?hash=", covers: [] }));
+  expect(await cover()).toBeNull();
+});
+
 test("runs bb commands at once, on what is on screen", async () => {
   const { call, cli } = await setup();
   const page = await call({ threadId: "thr_k1", projectId: null });

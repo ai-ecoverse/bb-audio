@@ -18,17 +18,20 @@ import {
 } from "react";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
+import { CONTROL_HOVER_TRANSITION } from "@/components/ui/motion";
 import { cn } from "@/lib/utils";
 import type { rpcContract } from "../../server.ts";
 import type { Part, UiCommand } from "../shared/protocol.ts";
 import { nativeToolbar, showInToolbar, showLevelInToolbar } from "./native-toolbar.ts";
 import { nativeVoice, showInApp } from "./native-voice.ts";
+import spec from "./orb/orb.json";
+import { useOrbSubject } from "./orb-mirror.ts";
 import { orbState, statusText } from "./orb-state.ts";
 import { useIsPageVisible } from "./page.ts";
 import { ProviderMark } from "./provider-mark.tsx";
 import { formatClock, formatCost, spendAt } from "./spend.ts";
 import { type Line, VoiceClient, type VoiceState } from "./voice-client.ts";
-import { VoiceOrb } from "./voice-orb.tsx";
+import { OrbSign, VoiceOrb } from "./voice-orb.tsx";
 
 export const voice = new VoiceClient();
 export const TOGGLE_COMMAND = "talk";
@@ -73,6 +76,7 @@ function storedPosition(): Position {
 /** Drag the control anywhere; a press that does not move stays a click. */
 function useDraggable() {
   const [position, setPosition] = useState(storedPosition);
+  const [isDragged, setIsDragged] = useState(false);
   const latest = useRef(position);
   const moved = useRef(false);
   latest.current = position;
@@ -86,6 +90,7 @@ function useDraggable() {
       const dy = clientY - from.y;
       if (!moved.current && Math.hypot(dx, dy) < DRAG_THRESHOLD) return;
       moved.current = true;
+      setIsDragged(true);
       setPosition({ right: from.right - dx, bottom: from.bottom - dy });
     };
     const up = () => {
@@ -93,6 +98,7 @@ function useDraggable() {
       window.removeEventListener("pointerup", up);
       window.removeEventListener("pointercancel", up);
       if (!moved.current) return;
+      setIsDragged(false);
       try {
         localStorage.setItem(POSITION_KEY, JSON.stringify(latest.current));
       } catch {
@@ -113,10 +119,10 @@ function useDraggable() {
 
   // Clamped in CSS, so a place saved on a wide window stays reachable on a phone.
   const style: CSSProperties = {
-    right: `clamp(8px, ${position.right}px, calc(100vw - 60px))`,
-    bottom: `clamp(8px, ${position.bottom}px, calc(100dvh - 60px))`,
+    right: `clamp(8px, ${position.right}px, calc(100vw - 64px))`,
+    bottom: `clamp(8px, ${position.bottom}px, calc(100dvh - 64px))`,
   };
-  return { style, onPointerDown, onClickCapture };
+  return { style, isDragged, onPointerDown, onClickCapture };
 }
 
 /** Whether the agent speaks. Also keeps the level in an app's toolbar up to date. */
@@ -266,13 +272,66 @@ function Spend({ spend, provider }: SpendProps) {
   );
 }
 
+interface TalkRowProps {
+  talk: { state: VoiceState; speaking: boolean };
+  /** The shortcut that also mutes, for the button's name. */
+  hint: string;
+  ariaKeyshortcuts: string | undefined;
+}
+
+/** What stands next to the orb: the state in a word, the price and the buttons. */
+function TalkRow({ talk: { state, speaking }, hint, ariaKeyshortcuts }: TalkRowProps) {
+  const { phase, muted } = state;
+  return (
+    // As wide as in the open control, which uncovers it as it grows.
+    <div className="flex w-[calc(var(--talk-width)-66px)] items-center gap-2">
+      <span role="status" className="min-w-0 flex-1 truncate text-sm font-medium">
+        {statusText(state, speaking)}
+      </span>
+      {state.spend !== null && (
+        // The longer word for a lost connection needs the room of the mark on a small phone.
+        <Spend spend={state.spend} provider={phase === "live" ? state.provider : null} />
+      )}
+      <span className="-ml-1 flex shrink-0">
+        <Button
+          variant="ghost"
+          size="icon"
+          className={cn("relative rounded-full", muted && "text-destructive aria-pressed:text-destructive")}
+          aria-label={`${muted ? "Unmute" : "Mute"}${hint}`}
+          aria-pressed={muted}
+          aria-keyshortcuts={ariaKeyshortcuts}
+          onClick={() => voice.toggle()}
+        >
+          <Icon name="Mic" className="size-5" aria-hidden />
+          {muted && (
+            <span aria-hidden className="pointer-events-none absolute h-6 w-0.5 -rotate-45 rounded-full bg-current" />
+          )}
+        </Button>
+        <Button
+          variant="ghost"
+          size="icon"
+          className="rounded-full"
+          aria-label="Hang up"
+          onClick={() => voice.stop()}
+        >
+          <Icon name="X" className="size-5" aria-hidden />
+        </Button>
+      </span>
+    </div>
+  );
+}
+
+/** The control grows and closes as long as the orb takes to come out of the sign and to go back. */
+const GROWTH = "duration-(--growth) ease-[ease-in-out] motion-reduce:transition-none";
+
 export function VoiceOverlay() {
   useVoiceUi();
   const isInApp = useNativeVoice();
   const state = useSyncExternalStore(voice.subscribe, voice.state);
   const shortcut = experimental_useCommandShortcut(TOGGLE_COMMAND);
   const navigate = useBbNavigate();
-  const { style, ...drag } = useDraggable();
+  const { threadId } = useBbContext();
+  const { style, isDragged, ...drag } = useDraggable();
   const { phase, muted } = state;
   const live = phase !== "idle";
   const speaking = useSpeaking(phase === "live" && !isInApp);
@@ -281,106 +340,132 @@ export function VoiceOverlay() {
     if (isInApp && live) return;
     return showInToolbar(voice, { phase, muted });
   }, [phase, muted, isInApp, live]);
-  const hint = shortcut === null ? "" : ` (${shortcut.label})`;
+
+  /** From the tap until the orb is the sign again, a moment after the talk. */
+  const [hasOrb, setHasOrb] = useState(false);
+  if (live && !hasOrb) setHasOrb(true);
+  // While the control closes, it still shows how the talk ended.
+  const last = useRef({ state, speaking });
+  if (live) last.current = { state, speaking };
+  const talk = last.current;
+  const subject = useOrbSubject(hasOrb && !isInApp ? (talk.state.subject?.threadId ?? threadId) : null);
 
   if (isInApp) return null;
-  if (!live) {
-    // The app has the button in its own toolbar, so only a notice is left to show.
-    const isInToolbar = nativeToolbar() !== null;
-    if (isInToolbar && state.notice === null) return null;
-    return (
-      <div className="fixed z-40 flex items-end gap-2" style={style} {...drag}>
-        {state.notice !== null && (
-          <div
-            role="alert"
-            className="flex max-w-[min(18rem,calc(100vw-6rem))] flex-col gap-2 rounded-lg border border-border bg-background p-3 text-sm shadow-lg"
-          >
-            <span>{state.notice.text}</span>
-            <span className="flex gap-2">
-              {state.notice.settings && (
-                <Button
-                  size="sm"
-                  onClick={() => {
-                    voice.dismiss();
-                    navigate.experimental_toSettings();
-                  }}
-                >
-                  Open settings
-                </Button>
-              )}
-              <Button size="sm" variant="ghost" onClick={() => voice.dismiss()}>
-                Dismiss
-              </Button>
-            </span>
-          </div>
-        )}
-        {!isInToolbar && (
-          <Button
-            variant="outline"
-            size="icon"
-            className="size-11 shrink-0 touch-none rounded-full bg-background shadow-lg"
-            aria-label={`Talk to DoubbleV${hint}`}
-            aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
-            onClick={() => voice.toggle()}
-          >
-            <Icon name="AudioLines" fallback="Mic" className="size-5" aria-hidden />
-          </Button>
-        )}
-      </div>
-    );
-  }
+  const hint = shortcut === null ? "" : ` (${shortcut.label})`;
+  // The app has the button in its own toolbar, so only a talk or a notice is left to show.
+  const isInToolbar = nativeToolbar() !== null;
+  const notice = hasOrb ? null : state.notice;
+  if (isInToolbar && !hasOrb && notice === null) return null;
 
-  const status = statusText(state, speaking);
+  const { there, back } = spec.ways.opensInBrowser;
+  const place = {
+    ...style,
+    ...(live ? { right: `min(${style.right}, calc(100vw - var(--talk-width) - 8px))` } : {}),
+    "--talk-width": "min(20rem, calc(100vw - 1rem))",
+    "--growth": `${live ? there : back}s`,
+  } as CSSProperties;
   return (
-    <section
-      aria-label="Voice conversation"
-      className="fixed z-40 flex w-[min(20rem,calc(100vw-1rem))] touch-none flex-col gap-2 rounded-2xl border border-border bg-background p-3 shadow-lg"
-      style={{ ...style, right: `min(${style.right}, calc(100vw - min(20rem, 100vw - 1rem) - 8px))` }}
+    <div
+      className={cn("fixed z-40 flex items-end gap-2", isDragged ? "transition-none" : cn("transition-[right]", GROWTH))}
+      style={place}
       {...drag}
     >
-      {state.lines.length > 0 && (
-        <div aria-live="polite" className="flex max-h-48 flex-col justify-end gap-1.5 overflow-hidden">
-          {state.lines.slice(-3).map((line) => (
-            <Caption key={line.id} line={line} />
-          ))}
+      {notice !== null && (
+        <div
+          role="alert"
+          className="flex max-w-[min(18rem,calc(100vw-6rem))] flex-col gap-2 rounded-lg border border-border bg-background p-3 text-sm shadow-lg"
+        >
+          <span>{notice.text}</span>
+          <span className="flex gap-2">
+            {notice.settings && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  voice.dismiss();
+                  navigate.experimental_toSettings();
+                }}
+              >
+                Open settings
+              </Button>
+            )}
+            <Button size="sm" variant="ghost" onClick={() => voice.dismiss()}>
+              Dismiss
+            </Button>
+          </span>
         </div>
       )}
-      {/* The drop and the icons line up with the text above, not the empty space around them. */}
-      <div className="-ml-1 -mr-2 flex items-center gap-2">
-        <VoiceOrb state={orbState(state, speaking)} levels={() => voice.levels()} />
-        <span role="status" className="min-w-0 flex-1 truncate text-sm font-medium">
-          {status}
-        </span>
-        {state.spend !== null && (
-          // The longer word for a lost connection needs the room of the mark on a small phone.
-          <Spend spend={state.spend} provider={phase === "live" ? state.provider : null} />
-        )}
-        <span className="-ml-1 flex shrink-0">
-          <Button
-            variant="ghost"
-            size="icon"
-            className={cn("relative rounded-full", muted && "text-destructive aria-pressed:text-destructive")}
-            aria-label={`${muted ? "Unmute" : "Mute"}${hint}`}
-            aria-pressed={muted}
-            aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
-            onClick={() => voice.toggle()}
-          >
-            <Icon name="Mic" className="size-5" aria-hidden />
-            {muted && (
-              <span aria-hidden className="pointer-events-none absolute h-6 w-0.5 -rotate-45 rounded-full bg-current" />
+      {(hasOrb || !isInToolbar) && (
+        <div
+          {...(live ? { role: "region", "aria-label": "Voice conversation" } : {})}
+          className={cn(
+            "relative shrink-0 touch-none border border-border bg-background shadow-lg transition-[width,padding,border-radius]",
+            // One that begins with a talk, as with an app's toolbar, grows as well.
+            "starting:w-14 starting:rounded-[28px] starting:p-[5px]",
+            GROWTH,
+            live ? "w-(--talk-width) rounded-2xl p-3" : "w-14 rounded-[28px] p-[5px]",
+          )}
+        >
+          {!live && (
+            <button
+              type="button"
+              className={cn(
+                "absolute inset-0 cursor-pointer rounded-[inherit] hover:bg-state-hover focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring",
+                CONTROL_HOVER_TRANSITION,
+              )}
+              aria-label={`Talk to DoubbleV${hint}`}
+              aria-keyshortcuts={shortcut?.ariaKeyshortcuts}
+              onClick={() => voice.toggle()}
+            />
+          )}
+          {/* A tap on the control while it closes is one on the button. */}
+          <div inert={!live} className="relative">
+            {hasOrb && talk.state.lines.length > 0 && (
+              <div
+                aria-live="polite"
+                className={cn(
+                  "grid transition-[grid-template-rows,opacity]",
+                  GROWTH,
+                  live ? "grid-rows-[1fr]" : "grid-rows-[0fr] opacity-0",
+                )}
+              >
+                <div className="min-h-0 overflow-hidden">
+                  {/* As wide as in the open control, so that no word moves while it closes. */}
+                  <div className="flex max-h-50 w-[calc(var(--talk-width)-26px)] flex-col justify-end gap-1.5 overflow-hidden pb-2">
+                    {talk.state.lines.slice(-3).map((line) => (
+                      <Caption key={line.id} line={line} />
+                    ))}
+                  </div>
+                </div>
+              </div>
             )}
-          </Button>
-          <Button
-            variant="ghost"
-            size="icon"
-            className="rounded-full"
-            aria-label="Hang up"
-            onClick={() => voice.stop()}
-          >
-            <Icon name="X" className="size-5" aria-hidden />
-          </Button>
-        </span>
-      </div>
-    </section>
+            {/* The drop and the icons line up with the text above, not the empty space around them. */}
+            <div className={cn("flex items-center gap-2 transition-[margin]", GROWTH, live && "-ml-1 -mr-2")}>
+              {hasOrb ? (
+                <VoiceOrb
+                  isOpen={live}
+                  state={orbState(talk.state, talk.speaking)}
+                  subject={subject}
+                  levels={() => voice.levels()}
+                  onLeft={() => setHasOrb(false)}
+                />
+              ) : (
+                <OrbSign />
+              )}
+              {hasOrb && (
+                <div
+                  className={cn(
+                    "min-w-0 flex-1 overflow-x-clip transition-opacity starting:opacity-0",
+                    GROWTH,
+                    !live && "opacity-0",
+                  )}
+                >
+                  <TalkRow talk={talk} hint={hint} ariaKeyshortcuts={shortcut?.ariaKeyshortcuts} />
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

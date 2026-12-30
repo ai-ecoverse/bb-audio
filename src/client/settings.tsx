@@ -210,9 +210,9 @@ export function MemorySettings() {
   return (
     <div className="flex flex-col gap-3 text-sm">
       <p className="text-muted-foreground">
-        Press the microphone button{shortcut === null ? "" : ` or ${shortcut.label}`} to talk, and again to
-        mute. A new conversation picks up the last twelve hours, on any device. The transcript is kept on
-        your bb server.
+        Press the button with the blue and green sign{shortcut === null ? "" : ` or ${shortcut.label}`} to
+        talk, and the small microphone{shortcut === null ? "" : " or the shortcut"} to mute. A new conversation
+        picks up the last twelve hours, on any device. The transcript is kept on your bb server.
       </p>
       <div className="flex items-center gap-3">
         <Button variant="outline" size="sm" onClick={() => void forget()}>

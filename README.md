@@ -27,17 +27,23 @@ Then open **Settings → Audio**, choose a provider and add its API key (see [Se
 
 ## Talk, mute, hang up
 
-Press the microphone button, or <kbd>⌥</kbd><kbd>V</kbd> (<kbd>Alt</kbd><kbd>V</kbd>), to start talking. During a call, the small microphone or the same shortcut mutes and unmutes. Say goodbye or ask the voice to hang up. You can also press the cross. Drag the control anywhere; it remembers the place. Change the shortcut in **Settings → Keyboard**.
+Press the round button with the blue and green sign, or <kbd>⌥</kbd><kbd>V</kbd> (<kbd>Alt</kbd><kbd>V</kbd>), to start talking. During a call, the small microphone or the same shortcut mutes and unmutes. Say goodbye or ask the voice to hang up. You can also press the cross. Drag the control anywhere; it remembers the place. Change the shortcut in **Settings → Keyboard**.
 
-During a call, a drop of quicksilver shows what the voice is doing: it takes in what you say, runs around as a ring while it works, and moves with its own voice when it speaks. It holds still if your system asks for reduced motion. The control also shows the last few lines of the conversation, the provider, how long the call has lasted and what it has cost so far.
+When a call starts, the sign opens into a drop of quicksilver, and the drop turns back into the sign when the call ends. In between it shows what the voice is doing: it takes in what you say, turns as the sign while the voice works, and moves with the voice when it speaks. If your system asks for reduced motion, it holds still and only fades in and out.
+
+With the Decisions plugin installed, the drop mirrors the thread you talk about: up to three of the thread's own pictures, tinted in the thread's colour. That is the thread on screen until the voice turns to another one. In a thread without pictures it takes on the colour alone, and without the plugin or a thread it stays blue and green. The pictures go no further than your browser.
+
+The control also shows the last few lines of the conversation, the provider, how long the call has lasted and what it has cost so far.
 
 | | Dark | Light |
 | --- | --- | --- |
 | Idle | ![Idle](docs/screenshots/control-idle-dark.png) | ![Idle](docs/screenshots/control-idle-light.png) |
+| A call starts | ![The sign opens into the drop while the control grows](docs/screenshots/control-opening-dark.png) | ![The sign opens into the drop while the control grows](docs/screenshots/control-opening-light.png) |
 | Listening | ![Listening](docs/screenshots/control-listening-dark.png) | ![Listening](docs/screenshots/control-listening-light.png) |
 | Working | ![Working](docs/screenshots/control-working-dark.png) | ![Working](docs/screenshots/control-working-light.png) |
 | Speaking | ![Speaking](docs/screenshots/control-speaking-dark.png) | ![Speaking](docs/screenshots/control-speaking-light.png) |
 | Muted | ![Muted](docs/screenshots/control-muted-dark.png) | ![Muted](docs/screenshots/control-muted-light.png) |
+| About a thread with these pictures | ![Three pictures of a harbor, and the drop mirroring them](docs/screenshots/control-mirror-dark.png) | ![Three pictures of a harbor, and the drop mirroring them](docs/screenshots/control-mirror-light.png) |
 
 ## The window follows you
 
@@ -109,7 +115,7 @@ bb plugin install .
 
 The tests use fake providers and need no keys.
 
-The screenshots come from a separate bb instance with invented projects and threads. Its voice provider was the test suite's fake session, so no provider was called: the spoken lines were scripted, while the control, the tools, the navigation and the commands were the plugin's own. The control in them was later drawn again, by the plugin's own code, on the same screens.
+The screenshots come from a separate bb instance with invented projects and threads. Its voice provider was the test suite's fake session, so no provider was called: the spoken lines were scripted, while the control, the tools, the navigation and the commands were the plugin's own. The control in them was later drawn again, by the plugin's own code, on the same screens. The pictures of the harbor were drawn for this page.
 
 ## License
 

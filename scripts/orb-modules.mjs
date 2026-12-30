@@ -10,13 +10,19 @@ const NOTE = "// Written by scripts/orb-modules.mjs. Do not edit.\n";
 export function orbModules() {
   const shader = readFileSync(join(folder, "orb.shader"), "utf8");
   const pictures = readdirSync(join(folder, "stills")).filter((name) => name.endsWith(".png")).sort();
-  const stills = pictures.map((name) => {
-    const data = readFileSync(join(folder, "stills", name)).toString("base64");
-    return `  "${basename(name, ".png")}": "data:image/png;base64,${data}",\n`;
-  });
+  const album = (name, isIn) => {
+    const lines = pictures.filter(isIn).map((picture) => {
+      const data = readFileSync(join(folder, "stills", picture)).toString("base64");
+      return `  "${basename(picture, ".png")}": "data:image/png;base64,${data}",\n`;
+    });
+    return `${NOTE}const ${name}: Record<string, string> = {\n${lines.join("")}};\nexport default ${name};\n`;
+  };
+  const isSign = (picture) => picture.startsWith("sign-");
   return {
     "shader.ts": `${NOTE}export default ${JSON.stringify(shader)};\n`,
-    "stills.ts": `${NOTE}const stills: Record<string, string> = {\n${stills.join("")}};\nexport default stills;\n`,
+    // The idle button shows it on every page, so it is there from the start.
+    "signs.ts": album("signs", isSign),
+    "stills.ts": album("stills", (picture) => !isSign(picture)),
   };
 }
 
