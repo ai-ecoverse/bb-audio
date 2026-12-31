@@ -9,6 +9,9 @@ type Sdk = BbPluginApi["sdk"];
 const PLUGIN = "decisions";
 const HOLD_SECONDS = 5;
 const OPEN_MS = 3000;
+/** How long the plugin gets to send an answer whose time is over, before it is asked about it again. */
+const SENDING_MS = 400;
+const SENDING_CHECKS = 20;
 
 const entrySchema = z.object({
   id: z.string(),
@@ -17,6 +20,11 @@ const entrySchema = z.object({
   title: z.string(),
   coordinator: z.object({ threadId: z.string(), title: z.string() }).nullable(),
   text: z.string(),
+  /**
+   * The text as a quote, to go above the user's words in a message about it. Older versions of
+   * the plugin leave it out, and those also drop words that go with done and handBack.
+   */
+  quote: z.string().default(""),
   short: z.string().nullable(),
   detail: z.string().nullable(),
   options: z.array(z.object({ value: z.string(), label: z.string(), description: z.string().nullable() })),
@@ -31,7 +39,11 @@ const entrySchema = z.object({
 export type Entry = z.output<typeof entrySchema>;
 type Kind = Entry["kind"];
 
-const listSchema = z.object({ entries: z.array(z.unknown()) });
+/** An answer that can still be taken back, whoever gave it. */
+const heldSchema = z.object({ answerId: z.string(), entryId: z.string(), sendsAt: z.number() });
+export type Held = z.output<typeof heldSchema>;
+
+const listSchema = z.object({ entries: z.array(z.unknown()), held: z.array(heldSchema).default([]) });
 const receiptSchema = z.object({
   ok: z.boolean(),
   reason: z.string().optional(),
@@ -76,6 +88,10 @@ export class Queue {
   /** Whether the user is going through what is for other devices, as they asked to. */
   #elsewhere = false;
   #known: Entry[] = [];
+  /** All that waited at some time in this talk, so also what is settled by now. */
+  readonly #seen = new Map<string, Entry>();
+  /** The last message to each thread that has some waiting for an answer to be out. */
+  readonly #pending = new Map<string, Promise<void>>();
   #current: string | null = null;
   #last: GivenAnswer | undefined;
 
@@ -123,15 +139,68 @@ export class Queue {
     if (entry === undefined || !isIn(this.scope)(entry)) this.#elsewhere = false;
   }
 
-  /** All that waits, on any device. */
-  async entries(): Promise<Entry[]> {
-    const { entries } = await this.#sdk.plugins.callRpc({
+  async #read(): Promise<{ entries: Entry[]; held: Held[] }> {
+    const { entries, held } = await this.#sdk.plugins.callRpc({
       pluginId: PLUGIN,
       method: "listQueue",
       input: {},
       outputSchema: listSchema,
     });
-    return entries.map((entry) => entrySchema.safeParse(entry).data).filter(isKnown);
+    const known = entries.map((entry) => entrySchema.safeParse(entry).data).filter(isKnown);
+    for (const entry of known) this.#seen.set(entry.id, entry);
+    return { entries: known, held };
+  }
+
+  /** All that waits, on any device. */
+  async entries(): Promise<Entry[]> {
+    return (await this.#read()).entries;
+  }
+
+  /** One that waits, or did earlier in this talk, with its answer if that can still be taken back. */
+  async find(id: string): Promise<{ entry: Entry | undefined; held: Held | undefined; waiting: Entry[] }> {
+    const { entries, held } = await this.#read();
+    return { entry: this.#seen.get(id), held: held.find(({ entryId }) => entryId === id), waiting: entries };
+  }
+
+  /** What no longer waits, the last one settled in this talk first. */
+  settled(waiting: Entry[]): Entry[] {
+    const open = new Set(waiting.map(({ id }) => id));
+    return [...this.#seen.values()].filter(({ id }) => !open.has(id)).reverse();
+  }
+
+  hasPending(threadId: string): boolean {
+    return this.#pending.has(threadId);
+  }
+
+  /**
+   * Sends a message after those that already wait for this thread, so that they keep their order.
+   * One about an answer goes once that is out, and not at all if it is taken back.
+   */
+  sendLater(threadId: string, held: Held | undefined, send: () => Promise<void>): Promise<void> {
+    const before = this.#pending.get(threadId) ?? Promise.resolve();
+    const sent = before.then(async () => {
+      if (held === undefined || (await this.#wentOut(held))) await send();
+    });
+    const over: Promise<void> = sent
+      .catch(() => undefined)
+      .then(() => {
+        if (this.#pending.get(threadId) === over) this.#pending.delete(threadId);
+      });
+    this.#pending.set(threadId, over);
+    return sent;
+  }
+
+  /** The plugin knows best: an answer can be taken back by voice, on any screen or on the command line. */
+  async #wentOut({ answerId, entryId, sendsAt }: Held): Promise<boolean> {
+    let wait = Math.max(0, sendsAt - Date.now());
+    for (let check = 0; check < SENDING_CHECKS; check += 1) {
+      await new Promise((resolve) => setTimeout(resolve, wait + SENDING_MS));
+      wait = 0;
+      const { entries, held } = await this.#read();
+      if (held.some((answer) => answer.answerId === answerId)) continue;
+      return ![...entries.map(({ id }) => id), ...held.map((answer) => answer.entryId)].includes(entryId);
+    }
+    return true;
   }
 
   remember(entries: Entry[]): void {
@@ -142,6 +211,10 @@ export class Queue {
   settle(id: string): void {
     const entry = this.#known.find((known) => known.id === id);
     if (entry === undefined || !isIn(this.scope)(entry)) this.#elsewhere = false;
+    const seen = this.#seen.get(id);
+    if (seen === undefined) return;
+    this.#seen.delete(id);
+    this.#seen.set(id, seen);
   }
 
   after(id: string | null, all: Entry[]): Entry | undefined {
@@ -265,7 +338,7 @@ export function describeQueue(entries: Entry[], scope: Scope): string {
   return `${count} for the user${place}, the most urgent first${some}:\n${shown.map((entry) => describeEntry(entry, scope, 500)).join("\n\n")}`;
 }
 
-const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
+export const same = (a: string, b: string): boolean => a.trim().toLowerCase() === b.trim().toLowerCase();
 
 export function replyTo(entry: Entry, action: string, choice: string, text: string): Reply {
   if (entry.kind === "secret" && action !== "decline") throw new Error(NO_SECRETS);
@@ -282,7 +355,8 @@ export function replyTo(entry: Entry, action: string, choice: string, text: stri
   const words = text.trim();
   if (known === "answer") return answerTo(entry, choice, words);
   if (known === "ask" && words === "") throw new Error("The message is empty. Ask the user what to say.");
-  const takesText = known === "ask" || (known === "deny" && entry.kind === "plan");
+  const takesText =
+    known === "ask" || (known === "deny" && entry.kind === "plan") || (entry.kind === "loose" && entry.quote !== "");
   return takesText && words !== "" ? { action: known, text: words } : { action: known };
 }
 
@@ -325,6 +399,9 @@ function labelOf(entry: Entry, { action, values = [], text }: Reply): string {
   if (action === "deny" && entry.kind === "plan") return "Change the plan";
   if (action === "allow" && entry.kind === "plan") return "Start the plan";
   if (action === "run" && entry.short !== null) return entry.short;
+  if (entry.kind === "loose" && action !== "answer" && text !== undefined) {
+    return shorten(`${LABELS[action]}: ${text}`);
+  }
   if (text !== undefined) return shorten(text);
   return action === "answer" ? "Answered" : LABELS[action];
 }

@@ -78,6 +78,10 @@ export const excerpt = (text: string, limit: number): string => {
   return `${text.slice(0, limit - tail)}\n[…]\n${text.slice(-tail)}`;
 };
 
+/** Short enough to be read by the user, from the start. */
+export const clip = (text: string, limit: number): string =>
+  text.length > limit ? `${text.slice(0, limit)}… (shortened)` : text;
+
 const LIKELY = 0.6;
 const CLEAR_LEAD = 0.1;
 const CLEAR_RELEVANCE = 0.2;

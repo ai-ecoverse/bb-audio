@@ -1,4 +1,4 @@
-import { createFakePluginHost } from "@get-bb/plugin-sdk/testing";
+import { createFakePluginHost, makeThreadResponse } from "@get-bb/plugin-sdk/testing";
 import { afterEach, expect, test, vi } from "vitest";
 import { createPlugin } from "../server.ts";
 import type { ServerMessage } from "../src/shared/protocol.ts";
@@ -42,22 +42,34 @@ const TEAL = entry("q1", "question", "Harbor", {
 const KEY = entry("k1", "secret", "Cedar", { text: "Key for the payment tests" });
 const MERGE = entry("r1", "ready", "Lantern", { short: "Merge #212" });
 
-async function setup(all: unknown[] = [TEAL, KEY, MERGE], showsCards = true, device?: string) {
+const threads = [
+  { id: "thr_l1", title: "Harbor worker" },
+  { id: "thr_harbor", title: "Harbor Coordinator" },
+  { id: "thr_moss", title: "Moss Coordinator" },
+].map((thread) => ({ ...makeThreadResponse(thread), hasPendingInteraction: false }));
+
+async function setup(all: unknown[] = [TEAL, KEY, MERGE], showsCards = true, device?: string, holdMs = 5000) {
   const provider = fakeProvider();
-  const held = new Map<string, string>();
+  const send = vi.fn(async (_message: unknown) => ({ ok: true }));
+  const given = new Map<string, { answerId: string; entryId: string; sendsAt: number }>();
+  let answers = 0;
   const rpc = vi.fn(async ({ method, input }: { method: string; input: Record<string, unknown> }) => {
     switch (method) {
       case "listQueue": {
-        const gone = [...held.values()];
-        return { entries: all.filter((one) => !gone.includes((one as { id: string }).id)) };
+        const gone = [...given.values()].map(({ entryId }) => entryId);
+        return {
+          entries: all.filter((one) => !gone.includes((one as { id: string }).id)),
+          held: [...given.values()].filter(({ sendsAt }) => sendsAt > Date.now()),
+        };
       }
       case "answerQueue": {
-        const answerId = `answer_${held.size + 1}`;
-        held.set(answerId, input.entryId as string);
-        return { ok: true, answerId, sendsAt: Date.now() + 5000 };
+        answers += 1;
+        const answer = { answerId: `answer_${answers}`, entryId: input.entryId as string, sendsAt: Date.now() + holdMs };
+        given.set(answer.answerId, answer);
+        return { ok: true, ...answer };
       }
       case "undoAnswer":
-        return held.delete(input.answerId as string) ? { ok: true } : { ok: false, reason: "It is already out." };
+        return given.delete(input.answerId as string) ? { ok: true } : { ok: false, reason: "It is already out." };
       default:
         throw new Error("no such method");
     }
@@ -65,7 +77,14 @@ async function setup(all: unknown[] = [TEAL, KEY, MERGE], showsCards = true, dev
   const { bb, harness } = createFakePluginHost({
     pluginId: "audio",
     settings: { openaiApiKey: "sk-secret" },
-    sdk: { plugins: { callRpc: rpc } } as never,
+    sdk: {
+      plugins: { callRpc: rpc },
+      threads: {
+        list: async () => threads,
+        get: async ({ threadId }: { threadId: string }) => threads.find(({ id }) => id === threadId),
+        send,
+      },
+    } as never,
   });
   createPlugin(provider.connect, async () => ({ output: "", code: 0 }))(bb);
   cleanups.push(() => harness.lifecycle.dispose());
@@ -91,7 +110,12 @@ async function setup(all: unknown[] = [TEAL, KEY, MERGE], showsCards = true, dev
     messages().findLast((message) => message.type === type) as Extract<ServerMessage, { type: T }> | undefined;
   const sentAnswers = () =>
     rpc.mock.calls.filter(([{ method }]) => method === "answerQueue").map(([{ input }]) => input);
-  return { session, use, tell, last, sentAnswers, all };
+  const sent = () =>
+    send.mock.calls.map(([message]) => {
+      const { threadId, input } = message as { threadId: string; input: Array<{ text: string }> };
+      return [threadId, input[0]!.text];
+    });
+  return { session, use, tell, last, sentAnswers, sent, send, rpc, all };
 }
 
 test("goes through what waits, and gives answers that can be taken back", async () => {
@@ -106,7 +130,7 @@ test("goes through what waits, and gives answers that can be taken back", async 
 
   const answered = await use("answer_decision", { decision: "current", action: "answer", choice: "teal" });
   expect(sentAnswers()).toEqual([{ entryId: "q1", holdSeconds: 5, action: "answer", values: ["teal"] }]);
-  expect(answered.text).toContain("Answered: Teal, to Harbor. Next: [k1] Cedar needs a key");
+  expect(answered.text).toContain("Answered [q1]: Teal, to Harbor. Next: [k1] Cedar needs a key");
   expect(last("answer")).toMatchObject({ id: "answer_1", entryId: "q1", label: "Teal", to: "Harbor" });
   expect(last("answer")!.undoMs).toBeGreaterThan(4000);
   expect(last("subject")).toMatchObject({ subject: { entryId: "k1" } });
@@ -285,4 +309,145 @@ test.each(["by voice", "on the screen"])("comes back to this device after an ans
     await vi.waitFor(() => expect(session.named("inject")).toHaveLength(1));
     expect(session.named("inject")[0]![0]).toContain("Next: [r1] Lantern");
   }
+});
+
+const ORB = entry("l1", "loose", "Harbor", {
+  text: "On your iPhone, tap the orb:\n\nit has to ripple",
+  quote: "> On your iPhone, tap the orb:\n>\n> it has to ripple",
+});
+const ORB_QUOTED = "> On your iPhone, tap the orb:\n>\n> it has to ripple";
+
+test("passes on what the user says with a check-off or a hand-back in the same call", async () => {
+  const HOSE = entry("l2", "loose", "Moss", { text: "Try the hose", quote: "> Try the hose" });
+  const PLAIN = entry("l3", "loose", "Fern", { text: "Read the notes", quote: "> Read the notes" });
+  const { use, last, sentAnswers, sent, session } = await setup([ORB, HOSE, PLAIN]);
+  expect(session.context.instructions).toContain("put that into the text of the same call");
+  await use("list_decisions");
+  const done = await use("answer_decision", { decision: "l1", action: "done", text: " It's perfect. " });
+  expect(done.text).toMatch(/^Answered \[l1\]: Done: It's perfect\., to Harbor\. Next: \[l2\]/);
+  expect(last("answer")).toMatchObject({ entryId: "l1", label: "Done: It's perfect.", to: "Harbor" });
+  await use("answer_decision", { decision: "l2", action: "handBack", text: "I have no hose." });
+  await use("answer_decision", { decision: "l3", action: "done" });
+  expect(sentAnswers()).toEqual([
+    { entryId: "l1", holdSeconds: 5, action: "done", text: "It's perfect." },
+    { entryId: "l2", holdSeconds: 5, action: "handBack", text: "I have no hose." },
+    { entryId: "l3", holdSeconds: 5, action: "done" },
+  ]);
+  // The plugin sends them along with the answer.
+  expect(sent()).toEqual([]);
+});
+
+test("says so when words do not go along with an answer", async () => {
+  const OLD = entry("l4", "loose", "Moss", { text: "Try the hose" });
+  const { use, sentAnswers, sent } = await setup([OLD, TEAL, MERGE], true, undefined, 0);
+  const old = await use("answer_decision", { decision: "l4", action: "done", text: "It leaks." });
+  expect(old.text).toContain('did not go along. If it says more than the answer does, send it: tell_thread with about "l4".');
+  // Without the quote, as an older Decisions plugin has none.
+  await use("tell_thread", { about: "l4", message: "It leaks." });
+  expect(sent()).toEqual([["thr_l4", "It leaks."]]);
+  const teal = await use("answer_decision", { decision: "q1", action: "answer", choice: "Teal", text: "teal" });
+  expect(teal.text).not.toContain("did not go along");
+  const run = await use("answer_decision", { decision: "r1", action: "run", text: "But only on main" });
+  expect(run.text).toContain('about "r1"');
+  expect(sentAnswers().map(({ text }) => text)).toEqual([undefined, undefined, undefined]);
+});
+
+test("quotes the thing that the user comments on, and leaves it open", async () => {
+  const STEP = { ...MERGE, text: "Merge [PR 212](https://a.b/212)", quote: "> Merge [PR 212](https://a.b/212)" };
+  const { use, last, sent, send, session } = await setup([STEP, ORB]);
+  const tool = session.context.tools.find(({ name }) => name === "tell_thread")!;
+  expect(tool.parameters).toMatchObject({ required: ["message"], properties: { about: { type: "string" } } });
+  await use("list_decisions");
+  const told = await use("tell_thread", { about: "[r1]", message: "What does [[Moss]] say to it?" });
+  expect(told).toEqual({ isError: false, text: 'Sent, to "Lantern worker" (thr_r1): What does Moss Coordinator say to it?' });
+  expect(sent()).toEqual([["thr_r1", "> Merge [PR 212](https://a.b/212)\n\nWhat does @thread:thr_moss say to it?"]]);
+  const { mentions } = (send.mock.calls[0]![0] as { input: Array<{ mentions: Array<{ start: number }> }> }).input[0]!;
+  expect(sent()[0]![1]!.slice(mentions[0]!.start)).toMatch(/^@thread:thr_moss/);
+  expect(last("action")).toMatchObject({ label: "Told Lantern worker: What does Moss Coordinator say to it?" });
+  // The talk stays where it is.
+  expect(last("subject")).toMatchObject({ subject: { entryId: "r1" } });
+  expect(last("ui")).toBeUndefined();
+  expect((await use("open_decision", { decision: "current" })).text).toContain("[r1] Lantern");
+});
+
+test("quotes what was settled earlier in the talk, by voice or on the screen", async () => {
+  const { use, tell, sent, session, all } = await setup([ORB, TEAL, MERGE], true, undefined, 0);
+  await use("list_decisions");
+  await use("answer_decision", { decision: "current", action: "done" });
+  // "current" is the next one by now.
+  const current = await use("tell_thread", { about: "current", message: "It's perfect." });
+  expect(current.isError).toBe(true);
+  expect(current.text).toContain("Settled, the last one first:\n[l1] Harbor: On your iPhone");
+  await use("tell_thread", { about: "l1", thread: "Harbor", message: "It's perfect." });
+  expect(sent()).toEqual([["thr_l1", `${ORB_QUOTED}\n\nIt's perfect.`]]);
+
+  all.splice(all.indexOf(TEAL), 1);
+  await tell({ type: "answered", entryId: "q1", label: "Pine", isUndone: false });
+  await vi.waitFor(() => expect(session.named("inject")).toHaveLength(1));
+  expect(session.named("inject")[0]![0]).toContain("That one, [q1], is settled.");
+  await use("tell_thread", { about: "q1", message: "A dark one." });
+  expect(sent()).toHaveLength(2);
+});
+
+test("sends nothing about an id it does not know, or to another thread than the thing's own", async () => {
+  const { use, sent } = await setup([ORB, MERGE]);
+  const unknown = await use("tell_thread", { about: "card:thr_other:1", message: "Fine." });
+  expect(unknown.isError).toBe(true);
+  expect(unknown.text).toContain('has the id "card:thr_other:1"');
+  expect(unknown.text).toContain("[l1] Harbor");
+  const other = await use("tell_thread", { about: "l1", thread: "Moss", message: "Fine." });
+  expect(other.isError).toBe(true);
+  expect(other.text).toContain('is from "Harbor worker", not from "Moss"');
+  expect((await use("tell_thread", { about: "l1", message: " " })).isError).toBe(true);
+  expect(sent()).toEqual([]);
+});
+
+test("holds a message about an answer that can be taken back, and drops it with that", async () => {
+  const { use, sent } = await setup([ORB, MERGE], true, undefined, 600);
+  await use("answer_decision", { decision: "l1", action: "done" });
+  const told = await use("tell_thread", { about: "l1", message: "It's perfect." });
+  expect(told.text).toContain("Goes out right after the answer, unless that is taken back");
+  expect(told.text).not.toContain("On your iPhone");
+  expect((await use("take_back_answer")).isError).toBe(false);
+  await use("answer_decision", { decision: "r1", action: "run" });
+  await use("tell_thread", { about: "r1", message: "Only on main." });
+  await use("tell_thread", { about: "r1", message: "And tell me." });
+  expect(sent()).toEqual([]);
+  await vi.waitFor(() => expect(sent()).toHaveLength(2), { timeout: 5000 });
+  expect(sent()).toEqual([
+    ["thr_r1", "Only on main."],
+    ["thr_r1", "And tell me."],
+  ]);
+});
+
+test("keeps the order of messages to a thread when the first one waits for an answer", async () => {
+  const { use, tell, last, sent, rpc } = await setup([ORB], true, undefined, 600);
+  await use("answer_decision", { decision: "l1", action: "done" });
+  await use("tell_thread", { about: "l1", message: "Make it blue." });
+  // The answer is out by now, but the message that waited for it is not.
+  await vi.waitFor(async () => {
+    const list = (await rpc({ method: "listQueue", input: {} })) as { held: unknown[] };
+    expect(list.held).toEqual([]);
+  });
+  const correction = await use("tell_thread", { about: "l1", message: "No, green." });
+  expect(correction.text).toContain("Goes out right after the message before it");
+  const plain = use("tell_thread", { thread: "thr_l1", message: "Thanks." });
+  await vi.waitFor(() => expect(last("ui")).toBeDefined());
+  await tell({ type: "ui_result", id: last("ui")!.id, ok: true });
+  await plain;
+  expect(sent()).toEqual([]);
+  await vi.waitFor(() => expect(sent()).toHaveLength(3), { timeout: 5000 });
+  expect(sent().map(([, text]) => text!.split("\n").at(-1))).toEqual(["Make it blue.", "No, green.", "Thanks."]);
+  // With nothing waiting any more, the next one goes at once.
+  await use("tell_thread", { about: "l1", message: "Great." });
+  expect(sent()).toHaveLength(4);
+});
+
+test("tells the user when a held message could not be sent", async () => {
+  const { use, send, session } = await setup([ORB], true, undefined, 600);
+  send.mockRejectedValueOnce(new Error("The thread is gone."));
+  await use("answer_decision", { decision: "l1", action: "done" });
+  await use("tell_thread", { about: "l1", message: "It's perfect." });
+  await vi.waitFor(() => expect(session.named("inject")).toHaveLength(1), { timeout: 5000 });
+  expect(session.named("inject")[0]![0]).toMatch(/did not go out: Error: The thread is gone\..*It's perfect\./);
 });

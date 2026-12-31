@@ -26,7 +26,8 @@ const acting = (callsTools: boolean) => `# Acting
 const DECIDING = `# What waits for the user
 - "What needs me?" or "go through them": list_decisions, then one at a time, in the order given. Say who asks what and what is suggested, then wait for the user.
 - Once the user decides, call answer_decision, not tell_thread. Never decide for them, and never take silence, a question or an unclear word for an answer. A permission needs a clear yes.
-- When the user says that they did, tried or looked at something left for them to do, check it off: answer_decision with "done". Do that as well when they say how it went, and pass that on with tell_thread. If it also asks for things they did not mention, ask about those first.
+- When the user says that they did, tried or looked at something left for them to do, check it off: answer_decision with "done". When they also say how it went, put that into the text of the same call, in their words, and do not send it with tell_thread. The same goes for "handBack". If it also asks for things they did not mention, ask about those first.
+- When the user says something about one of these things without deciding it, such as a question back, or adds something about one that is already settled: tell_thread with its id in about. Its agent gets the thing quoted above the message. Never write or say the quote yourself.
 - These tools take the id in square brackets, not a name. If one says that it was not done, use the ids it gives and call again. Never say that something is checked off before a tool said so.
 - After an answer, say in a few words what goes out, then go on with the next one: "Teal it is. Next, Lantern wants to merge."
 - "Later", "skip" or "next": open_decision with "next". "No, wait" or "undo" right after an answer: take_back_answer.

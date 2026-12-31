@@ -63,8 +63,8 @@ All times are milliseconds since 1970 on the clock of the device with the page. 
 | `setMuted(muted)` | |
 | `hangUp()` | |
 | `sendText(text)` | Says something in writing. Answers `false` if no call is connected. It appears in `lines`. |
-| `undo(answerId)` | Takes back an answer the voice gave. It then leaves `answers`. If it is too late, an `action` line with `ok: false` says so. |
-| `noteAnswer(entryId, label, isUndone)` | Tells the voice what the user answered or took back on the screen, so that it goes on from there. It does not send the answer. |
+| `undo(answerId)` | Takes back an answer the voice gave, with what the user said about it. It then leaves `answers`. If it is too late, an `action` line with `ok: false` says so. |
+| `noteAnswer(entryId, label, isUndone)` | Tells the voice what the user answered or took back on the screen, so that it goes on from there. It does not send the answer. If the user then says something about that entry, it goes to its thread with the entry quoted, or not at all if the answer is taken back first. |
 | `dismiss()` | Clears `reason`. |
 | `voices()` | Resolves to `{ provider, chosen, voices: [{ id, name, language }] }`. |
 | `setVoice(id)` | From the next call on. |

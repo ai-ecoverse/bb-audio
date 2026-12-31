@@ -1,5 +1,18 @@
-import { ACTIONS, belongsTo, describeEntry, describeQueue, type Entry, nameOf, type Queue, replyTo } from "./queue.ts";
 import { placeOf } from "./devices.ts";
+import { linkThreads, messageInput } from "./mentions.ts";
+import {
+  ACTIONS,
+  belongsTo,
+  describeEntry,
+  describeQueue,
+  type Entry,
+  type Held,
+  nameOf,
+  type Queue,
+  replyTo,
+  same,
+} from "./queue.ts";
+import { clip, excerpt, findThread } from "./threads.ts";
 import type { Outcome, ToolHost, VoiceTool } from "./tools.ts";
 
 const failed = (text: string): Outcome => ({ text, ok: false });
@@ -9,8 +22,10 @@ const DECISION = {
   description: 'The id in square brackets that a tool gave, or "current" for the one you last spoke about.',
 };
 
+const idIn = (spoken: string): string => spoken.trim().replace(/^\[|\]$/g, "");
+
 function find(queue: Queue, entries: Entry[], spoken = "current"): Entry | undefined {
-  const id = spoken.trim().replace(/^\[|\]$/g, "");
+  const id = idIn(spoken);
   return entries.find((entry) => entry.id === (/^(current|this)?$/i.test(id) ? queue.current : id));
 }
 
@@ -56,6 +71,81 @@ export async function listQueue(
   }
   await bringUp(host, queue, entries[0]);
   return { text: describeQueue(entries, scope), ok: true };
+}
+
+/** Makes the message to a thread one about a thing that waits, or did. */
+export const ABOUT = {
+  type: "string",
+  description:
+    'The id in square brackets of the thing that waits for the user which the message is about, also when it was answered or checked off earlier in this conversation. Never "current". The message then goes to the thread of that thing, so leave thread out, and has the thing quoted above it, so write only what the user said. The screen stays where it is.',
+};
+
+interface Message {
+  threadId: string;
+  title: string;
+  /** For the user, should it not go out. */
+  plain: string;
+  /** The answer it is about, while that can be taken back. */
+  held?: Held | undefined;
+  send(): Promise<void>;
+}
+
+/** Sends a message now or, where one before it still waits, later. Says which, to begin a sentence. */
+export async function deliver(host: ToolHost, { threadId, title, plain, held, send }: Message): Promise<string> {
+  const { queue } = host;
+  if (queue === null || (held === undefined && !queue.hasPending(threadId))) {
+    await send();
+    return "Sent";
+  }
+  queue.sendLater(threadId, held, send).catch((error: unknown) => {
+    host.news(`The message to "${title}" did not go out: ${String(error)}. It was: ${plain}`);
+  });
+  return held === undefined
+    ? "Goes out right after the message before it"
+    : "Goes out right after the answer, unless that is taken back";
+}
+
+/** Sends the user's words about one of these things to its thread, below that thing as a quote. */
+export async function tellAbout(args: Record<string, string>, host: ToolHost, queue: Queue): Promise<Outcome> {
+  const id = idIn(args.about ?? "");
+  const { entry, held, waiting } = await queue.find(id);
+  if (entry === undefined) {
+    const settled = queue.settled(waiting).slice(0, 5);
+    return failed(
+      [
+        `Not sent: nothing in this conversation has the id "${id}". Use one in square brackets, or leave about out.`,
+        settled.length === 0 ? "" : "Settled, the last one first:",
+        ...settled.map((one) => `[${one.id}] ${nameOf(one)}: ${excerpt(one.text, 200)}`),
+        describeQueue(queue.inScope(waiting), queue.scope),
+      ]
+        .filter(Boolean)
+        .join("\n"),
+    );
+  }
+  const spoken = args.thread?.trim() ?? "";
+  if (spoken !== "") {
+    const lookup = await findThread(host.sdk, spoken, host.view().threadId);
+    const named = "found" in lookup ? [lookup.found] : lookup.candidates;
+    if (!named.some((thread) => belongsTo(entry, thread.id))) {
+      return failed(
+        `Not sent: [${id}] is from "${entry.title}", not from "${spoken}". Leave thread out to send it there, or leave about out to write to "${spoken}".`,
+      );
+    }
+  }
+  const { parts, plain, note } = await linkThreads(host.sdk, args.message?.trim() ?? "", host.view().threadId);
+  if (plain === "") return failed("The message is empty. Ask the user what to send.");
+  const { threadId, title, quote } = entry;
+  const send = async () => {
+    const input = [messageInput(quote === "" ? parts : [`${quote}\n\n`, ...parts])];
+    await host.sdk.threads.send({ threadId, mode: "auto", input });
+    host.watch(threadId);
+  };
+  const when = await deliver(host, { threadId, title, plain, held, send });
+  return {
+    text: `${when}, to "${title}" (${threadId}): ${plain}${note}`,
+    label: `Told ${title}: ${clip(plain, 140)}`,
+    ok: true,
+  };
 }
 
 const nothingElse = ({ scope }: Queue): string => `Nothing else waits for the user${placeOf(scope)}.`;
@@ -104,7 +194,11 @@ export const queueTools = (queue: Queue): Record<string, VoiceTool> => ({
         type: "string",
         description: "For answer: the label of the option as it was listed. Several options go on a line each.",
       },
-      text: { type: "string", description: "For answer, ask, or deny on a plan: the user's own words, written out." },
+      text: {
+        type: "string",
+        description:
+          "For answer, ask, or deny on a plan: the user's own words, written out. For done or handBack on something left for the user to do: what else they said about it, in their words. Its agent gets that with the thing quoted above it, so do not repeat the thing. Leave it out when they said no more than that it is done.",
+      },
     },
     required: ["decision", "action"],
     async run(args, host) {
@@ -113,18 +207,23 @@ export const queueTools = (queue: Queue): Record<string, VoiceTool> => ({
       const entry = find(queue, before, args.decision);
       if (entry === undefined) return missing(queue, before, args.decision);
       if (entry.kind === "secret" && args.action !== "decline") await bringUp(host, queue, entry);
-      const given = await queue.answer(
-        entry,
-        replyTo(entry, args.action ?? "", args.choice ?? "", args.text ?? ""),
-      );
+      const { choice = "", text = "" } = args;
+      const reply = replyTo(entry, args.action ?? "", choice, text);
+      const given = await queue.answer(entry, reply);
       if (given.undoMs > 0) host.answered(given);
       const label = `${given.label}, to ${given.to}`;
       const rest = await queue.entries().catch(() => before);
-      return { text: `Answered: ${label}. ${await goOn(host, queue, entry.id, rest)}`, label, ok: true };
+      const isLeftOut = reply.text === undefined && text.trim() !== "" && !same(text, choice);
+      const leftOut = isLeftOut
+        ? ` The text did not go along. If it says more than the answer does, send it: tell_thread with about "${entry.id}".`
+        : "";
+      const next = await goOn(host, queue, entry.id, rest);
+      return { text: `Answered [${entry.id}]: ${label}.${leftOut} ${next}`, label, ok: true };
     },
   },
   take_back_answer: {
-    description: "Take back the last answer given with answer_decision. Works for about 5 seconds after it.",
+    description:
+      "Take back the last answer given with answer_decision, and what the user said about it. Works for about 5 seconds after it.",
     properties: {},
     required: [],
     async run(_args, host) {
@@ -156,5 +255,5 @@ export async function noteScreenAnswer(
     const who = entry === undefined ? "" : ` to ${nameOf(entry)}`;
     return `The user took back their answer${who} on the screen. It waits again. Say only "Taken back."`;
   }
-  return `The user just answered on the screen themselves: ${label}. That one is settled. ${await goOn(host, queue, entryId, entries)} Tell the user about the next one now, in one short sentence.`;
+  return `The user just answered on the screen themselves: ${label}. That one, [${entryId}], is settled. ${await goOn(host, queue, entryId, entries)} Tell the user about the next one now, in one short sentence.`;
 }
