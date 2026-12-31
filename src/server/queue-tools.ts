@@ -6,6 +6,7 @@ import {
   describeEntry,
   describeQueue,
   type Entry,
+  type Held,
   nameOf,
   type Queue,
   replyTo,
@@ -79,6 +80,31 @@ export const ABOUT = {
     'The id in square brackets of the thing that waits for the user which the message is about, also when it was answered or checked off earlier in this conversation. Never "current". The message then goes to the thread of that thing, so leave thread out, and has the thing quoted above it, so write only what the user said. The screen stays where it is.',
 };
 
+interface Message {
+  threadId: string;
+  title: string;
+  /** For the user, should it not go out. */
+  plain: string;
+  /** The answer it is about, while that can be taken back. */
+  held?: Held | undefined;
+  send(): Promise<void>;
+}
+
+/** Sends a message now or, where one before it still waits, later. Says which, to begin a sentence. */
+export async function deliver(host: ToolHost, { threadId, title, plain, held, send }: Message): Promise<string> {
+  const { queue } = host;
+  if (queue === null || (held === undefined && !queue.hasPending(threadId))) {
+    await send();
+    return "Sent";
+  }
+  queue.sendLater(threadId, held, send).catch((error: unknown) => {
+    host.news(`The message to "${title}" did not go out: ${String(error)}. It was: ${plain}`);
+  });
+  return held === undefined
+    ? "Goes out right after the message before it"
+    : "Goes out right after the answer, unless that is taken back";
+}
+
 /** Sends the user's words about one of these things to its thread, below that thing as a quote. */
 export async function tellAbout(args: Record<string, string>, host: ToolHost, queue: Queue): Promise<Outcome> {
   const id = idIn(args.about ?? "");
@@ -114,13 +140,7 @@ export async function tellAbout(args: Record<string, string>, host: ToolHost, qu
     await host.sdk.threads.send({ threadId, mode: "auto", input });
     host.watch(threadId);
   };
-  if (held === undefined) await send();
-  else {
-    queue.afterAnswer(held, send).catch((error: unknown) => {
-      host.news(`The message to "${title}" did not go out: ${String(error)}. It was: ${plain}`);
-    });
-  }
-  const when = held === undefined ? "Sent" : "Goes out right after the answer, unless that is taken back";
+  const when = await deliver(host, { threadId, title, plain, held, send });
   return {
     text: `${when}, to "${title}" (${threadId}): ${plain}${note}`,
     label: `Told ${title}: ${clip(plain, 140)}`,

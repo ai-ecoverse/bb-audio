@@ -41,7 +41,7 @@ type Kind = Entry["kind"];
 
 /** An answer that can still be taken back, whoever gave it. */
 const heldSchema = z.object({ answerId: z.string(), entryId: z.string(), sendsAt: z.number() });
-type Held = z.output<typeof heldSchema>;
+export type Held = z.output<typeof heldSchema>;
 
 const listSchema = z.object({ entries: z.array(z.unknown()), held: z.array(heldSchema).default([]) });
 const receiptSchema = z.object({
@@ -90,8 +90,8 @@ export class Queue {
   #known: Entry[] = [];
   /** All that waited at some time in this talk, so also what is settled by now. */
   readonly #seen = new Map<string, Entry>();
-  /** What is to be done once answers are out, one after another. */
-  #afterwards: Promise<void> = Promise.resolve();
+  /** The last message to each thread that has some waiting for an answer to be out. */
+  readonly #pending = new Map<string, Promise<void>>();
   #current: string | null = null;
   #last: GivenAnswer | undefined;
 
@@ -168,13 +168,26 @@ export class Queue {
     return [...this.#seen.values()].filter(({ id }) => !open.has(id)).reverse();
   }
 
-  /** Does something once an answer is out, and not at all if it is taken back. */
-  afterAnswer(held: Held, work: () => Promise<void>): Promise<void> {
-    const done = this.#afterwards.then(async () => {
-      if (await this.#wentOut(held)) await work();
+  hasPending(threadId: string): boolean {
+    return this.#pending.has(threadId);
+  }
+
+  /**
+   * Sends a message after those that already wait for this thread, so that they keep their order.
+   * One about an answer goes once that is out, and not at all if it is taken back.
+   */
+  sendLater(threadId: string, held: Held | undefined, send: () => Promise<void>): Promise<void> {
+    const before = this.#pending.get(threadId) ?? Promise.resolve();
+    const sent = before.then(async () => {
+      if (held === undefined || (await this.#wentOut(held))) await send();
     });
-    this.#afterwards = done.catch(() => undefined);
-    return done;
+    const over: Promise<void> = sent
+      .catch(() => undefined)
+      .then(() => {
+        if (this.#pending.get(threadId) === over) this.#pending.delete(threadId);
+      });
+    this.#pending.set(threadId, over);
+    return sent;
   }
 
   /** The plugin knows best: an answer can be taken back by voice, on any screen or on the command line. */

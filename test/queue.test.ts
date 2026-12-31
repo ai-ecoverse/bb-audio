@@ -420,6 +420,29 @@ test("holds a message about an answer that can be taken back, and drops it with 
   ]);
 });
 
+test("keeps the order of messages to a thread when the first one waits for an answer", async () => {
+  const { use, tell, last, sent, rpc } = await setup([ORB], true, undefined, 600);
+  await use("answer_decision", { decision: "l1", action: "done" });
+  await use("tell_thread", { about: "l1", message: "Make it blue." });
+  // The answer is out by now, but the message that waited for it is not.
+  await vi.waitFor(async () => {
+    const list = (await rpc({ method: "listQueue", input: {} })) as { held: unknown[] };
+    expect(list.held).toEqual([]);
+  });
+  const correction = await use("tell_thread", { about: "l1", message: "No, green." });
+  expect(correction.text).toContain("Goes out right after the message before it");
+  const plain = use("tell_thread", { thread: "thr_l1", message: "Thanks." });
+  await vi.waitFor(() => expect(last("ui")).toBeDefined());
+  await tell({ type: "ui_result", id: last("ui")!.id, ok: true });
+  await plain;
+  expect(sent()).toEqual([]);
+  await vi.waitFor(() => expect(sent()).toHaveLength(3), { timeout: 5000 });
+  expect(sent().map(([, text]) => text!.split("\n").at(-1))).toEqual(["Make it blue.", "No, green.", "Thanks."]);
+  // With nothing waiting any more, the next one goes at once.
+  await use("tell_thread", { about: "l1", message: "Great." });
+  expect(sent()).toHaveLength(4);
+});
+
 test("tells the user when a held message could not be sent", async () => {
   const { use, send, session } = await setup([ORB], true, undefined, 600);
   send.mockRejectedValueOnce(new Error("The thread is gone."));

@@ -13,7 +13,7 @@ import {
 import { decisionsFor, listDecisions } from "./decisions.ts";
 import { linkThreads, MARK_THREADS, messageInput } from "./mentions.ts";
 import type { GivenAnswer, Queue } from "./queue.ts";
-import { ABOUT, listQueue, queueTools, tellAbout } from "./queue-tools.ts";
+import { ABOUT, deliver, listQueue, queueTools, tellAbout } from "./queue-tools.ts";
 import { mostRelevant } from "./relevance.ts";
 import {
   clip,
@@ -284,15 +284,14 @@ export const voiceTools: Record<string, VoiceTool> = {
           host.view().threadId,
         );
         if (plain === "") return failed("The message is empty. Ask the user what to send.");
-        await host.sdk.threads.send({
-          threadId: thread.id,
-          mode: "auto",
-          input: [messageInput(parts)],
-        });
-        host.watch(thread.id);
+        const send = async () => {
+          await host.sdk.threads.send({ threadId: thread.id, mode: "auto", input: [messageInput(parts)] });
+          host.watch(thread.id);
+        };
+        const when = await deliver(host, { threadId: thread.id, title: titleOf(thread), plain, send });
         await host.ui({ kind: "thread", threadId: thread.id }).catch(() => undefined);
         return {
-          text: `Sent to ${describe(thread)}: ${plain}${note}`,
+          text: `${when}, to ${describe(thread)}: ${plain}${note}`,
           label: `Told ${titleOf(thread)}: ${clip(plain, 140)}`,
           ok: true,
         };
