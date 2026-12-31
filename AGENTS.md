@@ -12,7 +12,7 @@ Marketplace: self-service listing via the `bb-plugin` topic and `vX.Y.Z` tags. `
 | `server.ts` | Plugin factory. |
 | `src/server/` | The realtime `Conversation` (a pi-audio session), voice tools, the `bb` command runner, provider and voice lists, spending, memory. |
 | `src/client/` | Microphone control overlay, settings page, audio capture and playback, WebSocket client. |
-| `src/client/orb/` | The talking orb, copied from the designer. Read its `SOURCE.md` before you change anything there. |
+| `src/client/orb/` | The talking orb. `orb.json` and `orb.shader` are copied from trieloff/bb (shared with the apps); the browser files (`orb.js`, `orb-subject.js`, types) are edited here. Read its `SOURCE.md` before you change anything there. |
 | `src/shared/` | Protocol and audio constants used by both sides. |
 | `docs/native-app.md` | The interface for an app that shows the call itself. Keep it in step with `src/client/native-voice.ts`. |
 | `skills/voice-control/` | The skill agents load for setup and troubleshooting. |
