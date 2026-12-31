@@ -2,9 +2,13 @@ import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "re
 import type { OrbSubject } from "./orb/orb-subject.js";
 import { mount, type Orb, type OrbState } from "./orb/orb.js";
 import spec from "./orb/orb.json";
+import { OrbPlay } from "./orb/orb-play.ts";
 import shader from "./orb/shader.ts";
 import signs from "./orb/signs.ts";
 import { useIsDay, useIsPageVisible } from "./page.ts";
+
+/** The microphone sends 40 ms at a time. Asked more often than this, it would seem silent in between. */
+const WAVE_SECONDS = 0.06;
 
 interface VoiceOrbProps {
   /** Once the talk is over, the orb turns back into the icon's sign and then calls `onLeft`. */
@@ -14,6 +18,8 @@ interface VoiceOrbProps {
   subject: OrbSubject | null;
   /** How loud each side is; asked in each frame. */
   levels(): { input: number; output: number };
+  /** The microphone's sound since this was last asked, or undefined while it is off. */
+  takeWave(): number[] | undefined;
   onLeft(): void;
 }
 
@@ -52,13 +58,15 @@ function Still({ name }: { name: string }) {
 }
 
 /** The talk as a drop of quicksilver. The status word next to it says the same. */
-export function VoiceOrb({ isOpen, state, subject, levels, onLeft }: VoiceOrbProps) {
+export function VoiceOrb({ isOpen, state, subject, levels, takeWave, onLeft }: VoiceOrbProps) {
   const slot = useRef<HTMLSpanElement>(null);
   const orb = useRef<Orb | null>(null);
   /** Whether it has come out of the sign. A new canvas then begins with the drop. */
   const hasArrived = useRef(false);
-  const latest = useRef({ state, subject, levels, onLeft });
-  latest.current = { state, subject, levels, onLeft };
+  const latest = useRef({ state, subject, levels, takeWave, onLeft });
+  latest.current = { state, subject, levels, takeWave, onLeft };
+  /** Longer than a canvas, so that ripples go on when the theme changes. */
+  const [play] = useState(() => new OrbPlay());
   const [canDraw, setCanDraw] = useState(true);
   const isDay = useIsDay();
   const isVisible = useIsPageVisible();
@@ -76,6 +84,18 @@ export function VoiceOrb({ isOpen, state, subject, levels, onLeft }: VoiceOrbPro
       const { input, output } = levels();
       return Math.max(input, output);
     };
+    let askedAt = Number.NEGATIVE_INFINITY;
+    /** Only the user's voice runs over the skin; the agent's has a shape of its own. */
+    const life = () => {
+      const time = performance.now() / 1000;
+      if (time - askedAt >= WAVE_SECONDS) {
+        askedAt = time;
+        const { levels, takeWave } = latest.current;
+        const wave = takeWave();
+        if (wave !== undefined) play.hear(wave, levels().input, time);
+      }
+      return play.life(time);
+    };
     const { state, subject } = latest.current;
     let drawn: Orb | null = null;
     try {
@@ -86,6 +106,7 @@ export function VoiceOrb({ isOpen, state, subject, levels, onLeft }: VoiceOrbPro
         subject,
         isHere: hasArrived.current,
         level,
+        life,
         isDay: () => isDay,
       });
     } catch (error) {
@@ -112,7 +133,7 @@ export function VoiceOrb({ isOpen, state, subject, levels, onLeft }: VoiceOrbPro
     return () => {
       if (orb.current !== null) stop();
     };
-  }, [isDay, isVisible]);
+  }, [isDay, isVisible, play]);
 
   // Before the state below: on its way back the orb keeps the one it had.
   useLayoutEffect(() => {

@@ -29,7 +29,9 @@ Then open **Settings → Audio**, choose a provider and add its API key (see [Se
 
 Press the round button with the blue and green sign, or <kbd>⌥</kbd><kbd>V</kbd> (<kbd>Alt</kbd><kbd>V</kbd>), to start talking. During a call, the small microphone or the same shortcut mutes and unmutes. Say goodbye or ask the voice to hang up. You can also press the cross. Drag the control anywhere; it remembers the place. Change the shortcut in **Settings → Keyboard**.
 
-When a call starts, the sign opens into a drop of quicksilver, and the drop turns back into the sign when the call ends. In between it shows what the voice is doing: it takes in what you say, turns as the sign while the voice works, and moves with the voice when it speaks. If your system asks for reduced motion, it holds still and only fades in and out.
+When a call starts, the sign opens into a drop of quicksilver, and the drop turns back into the sign when the call ends. In between it shows what the voice is doing: it ripples as you speak, turns as the sign while the voice works, and moves with the voice when it speaks.
+
+The ripples are your own voice, as the microphone hears it. They run from the edge to the middle within a second: high ones when you are loud, wide ones for a deep sound, fine ones for a whistle. If the control says Listening and the drop stays smooth while you talk, the microphone does not hear you. If your system asks for reduced motion, the drop holds still and only fades in and out.
 
 With the Decisions plugin installed, the drop mirrors the thread you talk about: up to three of the thread's own pictures, tinted in the thread's colour. That is the thread on screen until the voice turns to another one. In a thread without pictures it takes on the colour alone, and without the plugin or a thread it stays blue and green. The pictures go no further than your browser.
 
@@ -40,6 +42,7 @@ The control also shows the last few lines of the conversation, the provider, how
 | Idle | ![Idle](docs/screenshots/control-idle-dark.png) | ![Idle](docs/screenshots/control-idle-light.png) |
 | A call starts | ![The sign opens into the drop while the control grows](docs/screenshots/control-opening-dark.png) | ![The sign opens into the drop while the control grows](docs/screenshots/control-opening-light.png) |
 | Listening | ![Listening](docs/screenshots/control-listening-dark.png) | ![Listening](docs/screenshots/control-listening-light.png) |
+| You speak | ![Rings run over the drop](docs/screenshots/control-ripples-dark.png) | ![Rings run over the drop](docs/screenshots/control-ripples-light.png) |
 | Working | ![Working](docs/screenshots/control-working-dark.png) | ![Working](docs/screenshots/control-working-light.png) |
 | Speaking | ![Speaking](docs/screenshots/control-speaking-dark.png) | ![Speaking](docs/screenshots/control-speaking-light.png) |
 | Muted | ![Muted](docs/screenshots/control-muted-dark.png) | ![Muted](docs/screenshots/control-muted-light.png) |

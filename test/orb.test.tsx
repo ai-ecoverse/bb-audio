@@ -49,14 +49,20 @@ const play = (ms: number) =>
     }
   });
 
-/** WebGL that accepts everything. */
+/** WebGL that accepts everything, and says which numbers the shader has. */
 function fakeWebGl() {
   const loseContext = vi.fn();
-  const gl = new Proxy({} as Record<string, unknown>, {
+  const given: Record<string, unknown> = {};
+  const known = {
+    getUniformLocation: (_program: unknown, name: string) => name,
+    uniform1f: (name: string, value: number) => void (given[name] = value),
+    uniform4fv: (name: string, values: Float32Array) => void (given[name] = [...values]),
+  };
+  const gl = new Proxy(known as Record<string, unknown>, {
     get: (known, name: string) => known[name] ?? (() => (name === "getExtension" ? { loseContext } : true)),
   });
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(gl as never);
-  return { loseContext };
+  return { loseContext, given };
 }
 
 function setHidden(hidden: boolean) {
@@ -167,4 +173,65 @@ test("mutes and hangs up with the buttons at the right", async () => {
   expect(screen.getByRole("button", { name: "Unmute", pressed: true })).toBeTruthy();
   screen.getByRole("button", { name: "Hang up" }).click();
   expect(stop).toHaveBeenCalledOnce();
+});
+
+/** Syllables, as the microphone's wave has them. */
+const syllable = () => Array.from({ length: 32 }, (_, at) => 0.5 * Math.sin(at * 1.3) * Math.sin(at / 10));
+const isRippled = (lives: unknown) => (lives as number[]).some((height) => height !== 0);
+
+test("the user's voice ripples the orb while it listens, and nothing else does", async () => {
+  const { given } = fakeWebGl();
+  const takeWave = vi.spyOn(voice, "takeWave").mockImplementation(syllable);
+  vi.spyOn(voice, "levels").mockReturnValue({ input: 0.5, output: 0 });
+  await show();
+  await play(600);
+  expect(given.alive).toBe(1);
+  expect(isRippled(given.lives)).toBe(true);
+  // Never asked twice for the same 40 ms of the microphone.
+  expect(takeWave.mock.calls.length).toBeLessThan(600 / 40);
+  expect(takeWave.mock.calls.length).toBeGreaterThan(600 / 100);
+
+  await change({ thinking: true });
+  await play(600);
+  expect(given.alive).toBe(0);
+
+  await change({ thinking: false });
+  takeWave.mockReturnValue(Array(32).fill(0));
+  vi.mocked(voice.levels).mockReturnValue({ input: 0, output: 0 });
+  await play(1600);
+  expect(given.alive).toBe(1);
+  expect(isRippled(given.lives)).toBe(false);
+});
+
+test("ripples run out while it melts into the muted one, which draws no more", async () => {
+  const { given } = fakeWebGl();
+  const takeWave = vi.spyOn(voice, "takeWave").mockImplementation(syllable);
+  await show();
+  await play(600);
+  takeWave.mockReturnValue(undefined);
+  await change({ muted: true });
+  await play(100);
+  expect(given.alive).toBe(1);
+  await play(600);
+  expect(given.alive).toBe(0);
+  takeWave.mockClear();
+  await play(600);
+  expect(takeWave).not.toHaveBeenCalled();
+});
+
+test("without the microphone's wave it stays the picture it was", async () => {
+  const { given } = fakeWebGl();
+  await show();
+  await play(600);
+  expect(given.alive).toBe(0);
+});
+
+test("nothing ripples for whoever asked for less motion", async () => {
+  vi.stubGlobal("matchMedia", () => ({ matches: true }));
+  const { given } = fakeWebGl();
+  const takeWave = vi.spyOn(voice, "takeWave").mockImplementation(syllable);
+  await show();
+  await play(600);
+  expect(given.alive).toBe(0);
+  expect(takeWave).not.toHaveBeenCalled();
 });

@@ -15,6 +15,8 @@ interface OrbOptions {
   isHere?: boolean;
   /** Asked in each frame: 0 to 1. */
   level?: () => number;
+  /** Asked in each frame: the numbers of the shader's `Life`, or null while nothing is alive. */
+  life?: () => Float32Array | null;
   /** Asked in each frame: whether the ground is light. */
   isDay?: () => boolean;
 }

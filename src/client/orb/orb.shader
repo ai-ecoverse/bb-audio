@@ -5,7 +5,8 @@
 // A drop of liquid metal whose skin carries the voice.
 //
 // The host also says what a `Picture` is, and has `vec3 pictureAt(Picture, vec2)` to look it up,
-// from 0 to 1 both ways and y down.
+// from 0 to 1 both ways and y down. And what a `Life` is, with `float lifeAt(Life, int)`: the
+// numbers for what the voice and the fingers do to the skin, see `skinAt`.
 //
 // `p` is the place in the picture: -1 to 1 both ways, y up. All motion comes from whole
 // cycles per loop, so every loop closes by itself.
@@ -27,6 +28,13 @@ struct Orb {
     // From the app's icon to the drop and back: 0 is the icon's sign, 1 the drop as it is then.
     float way;
     float opens;     // 0 if the icon's two circles meet, 1 if its eye opens
+    // Whether it's alive: it shows the voice it hears, gives way under a finger and can be spun.
+    // At 0 it's a picture, and nothing of that costs anything or changes a pixel.
+    float alive;
+    vec4 spin;       // how far it's turned, as a quaternion: 0, 0, 0, 1 if it isn't
+    // Only for in here: how high the skin is at a place, and how that changes to the side.
+    float skin;
+    vec2 slope;
 };
 
 #define TAU 6.2831853
@@ -96,12 +104,80 @@ vec4 glow(Orb o, vec2 p, float away, float strength) {
     return vec4(c, 1.0) * a * mix(0.75, 0.55, o.day);
 }
 
+// MARK: What the voice and the fingers do. Heights over the skin, in the same units as `p`
+
+/// How large the ball is that they lie on.
+#define BALL 0.60
+
+/// What somebody said a while ago; 0 is now, 1 the oldest.
+float voiceAt(Life life, float ago) {
+    float x = clamp(ago, 0.0, 1.0) * float(VOICE_STEPS - 1);
+    int k = int(floor(x + 0.5));
+    float d = x - float(k), a = 0.5 - d, b = 0.5 + d;
+    return 0.5 * a * a * lifeAt(life, max(k - 1, 0)) + (0.75 - d * d) * lifeAt(life, k)
+        + 0.5 * b * b * lifeAt(life, min(k + 1, VOICE_STEPS - 1));
+}
+
+/// It starts at the edge, 1, and travels to the middle, 0, where it dies away.
+float heardAt(Life life, float u) {
+    return voiceAt(life, 1.0 - u) * smoothstep(0.03, 0.34, u) * (0.45 + 0.55 * u) * (1.0 - 0.6 * smoothstep(0.84, 1.0, u));
+}
+
+/// Dents under fingers, and waves that run from there around the ball and come back, softer.
+/// `n` is a direction from its middle. However many there are, it holds together.
+float touchedAt(Life life, vec3 n) {
+    float h = 0.0;
+    for (int i = 0; i < TOUCHES; i++) {
+        int k = VOICE_STEPS + i * 6;
+        float dent = lifeAt(life, k + 3), front = lifeAt(life, k + 4), swell = lifeAt(life, k + 5);
+        if (dent == 0.0 && swell == 0.0) { continue; }
+        float d = length(n - vec3(lifeAt(life, k), lifeAt(life, k + 1), lifeAt(life, k + 2)));
+        float ring = (d - 0.80) / 0.26;
+        h += dent * (0.30 * exp(-ring * ring) - exp(-d * d / 0.20));
+        float way = 2.0 * asin(min(0.5 * d, 1.0));
+        float near = (way - front) / 0.34, far = (TAU - way - front) / 0.34;
+        h += swell * (1.0 - exp(-d * d * 24.0)) * (exp(-near * near) * cos(4.4 * near) + 0.7 * exp(-far * far) * cos(4.4 * far));
+    }
+    return h / sqrt(1.0 + h * h / 0.036);
+}
+
+float isHearing(Orb o) {
+    return (abs(o.from - 1.0) < 0.5 ? 1.0 - o.blend : 0.0) + (abs(o.to - 1.0) < 0.5 ? o.blend : 0.0);
+}
+
+float givesWay(float s) { return s < 0.5 ? 0.50 : s < 3.5 ? 1.0 : 0.55; }
+
+/// Both together, as seen from the front.
+float skinAt(Orb o, Life life, vec2 p) {
+    vec2 s = p / BALL;
+    float u = min(length(s), 1.0);
+    float h = touchedAt(life, normalize(vec3(s, sqrt(1.05 - u * u))));
+    // What's flat or small has less to give.
+    h *= mix(givesWay(o.from), givesWay(o.to), o.blend);
+    float hears = isHearing(o);
+    if (hears > 0.0) { h += heardAt(life, u) * hears; }
+    return h * (1.0 - o.small);
+}
+
+/// The skin around a place. It hardly bends from one pixel to the next.
+Orb feeling(Orb o, Life life, vec2 p) {
+    float e = 0.004, here = skinAt(o, life, p);
+    o.slope = vec2(skinAt(o, life, p + vec2(e, 0.0)) - here, skinAt(o, life, p + vec2(0.0, e)) - here) / e;
+    o.skin = here - dot(o.slope, p);
+    return o;
+}
+
+vec3 turned(vec4 q, vec3 v) { return v + 2.0 * cross(q.xyz, cross(q.xyz, v) + q.w * v); }
+/// From how it stands on the screen to how it stands by itself.
+vec3 unturned(Orb o, vec3 v) { return turned(vec4(-o.spin.xyz, o.spin.w), v); }
+
 // MARK: The app's icon: two round drops, and light in the lens where they overlap
 
 struct Mark {
     float apart;   // from the middle, in radii: 0.45 in the icon, 0 when they're one
     float radius;
     float angle;   // 0 is upright, as in the icon
+    vec3 along;    // from the middle to the upper one
     float light;   // its radius, in theirs
     float drift;   // how far the light is on its way to be a lamp in the metal
     float ball;    // how far the lens is metal rather than a hole
@@ -114,6 +190,7 @@ Mark markAt(float x, float angle) {
     m.apart = 0.45 * (1.0 - smoothstep(0.08, 0.80, x));
     m.radius = mix(0.52, 0.60, smoothstep(0.10, 1.0, x));
     m.angle = angle;
+    m.along = vec3(-sin(angle), cos(angle), 0.0);
     m.light = 0.336 * (1.0 - smoothstep(0.12, 0.72, x));
     m.drift = smoothstep(0.12, 0.72, x);
     m.ball = smoothstep(0.12, 0.58, x);
@@ -127,10 +204,10 @@ float turnOf(float time) {
     return -0.5 * TAU * (v - 0.75 * sin(TAU * v) / TAU);
 }
 
-vec2 axisOf(Mark m) { return vec2(-sin(m.angle), cos(m.angle)) * m.apart * m.radius; }
+vec2 axisOf(Mark m) { return m.along.xy * m.apart * m.radius; }
 
 float markField(vec3 p, Mark m) {
-    vec3 a = vec3(axisOf(m), 0.0);
+    vec3 a = vec3(axisOf(m), m.along.z * m.apart * m.radius);
     return min(length(p - a), length(p + a)) - m.radius;
 }
 
@@ -146,6 +223,12 @@ bool isAtWork(float s) { return s > 1.5 && s < 2.5; }
 Mark workOf(Orb o) {
     float x = !isAtWork(o.from) ? 1.0 - o.blend : !isAtWork(o.to) ? o.blend : 0.0;
     return markAt(max(x, 1.0 - becoming(o)), turnOf(o.time));
+}
+/// And as it's spun.
+Mark workOf(Orb o, bool isAlive) {
+    Mark m = workOf(o);
+    if (isAlive) { m.along = turned(o.spin, m.along); }
+    return m;
 }
 
 /// How much of a place is in the lens.
@@ -204,7 +287,9 @@ float dropOf(float s, vec3 p, Orb o) {
         return d;
     }
     if (s < 1.5) {
-        // Round. Rings run from the edge to the middle: it takes in what it hears.
+        // Round, with hardly a breath. What it hears runs over its skin; see `heardAt`.
+        if (o.alive > 0.5) { return length(p) - 0.545 - 0.004 * sin(t); }
+        // In a picture, rings run from the edge to the middle: it takes in what it hears.
         float R = 0.545 + 0.010 * sin(t);
         float u = length(p.xy) / R;
         float heard = levelAt(o, 1.0 - u);
@@ -250,10 +335,12 @@ float drop(vec3 p, Orb o) {
 
 /// The same where it's working, or comes from there or goes there. By itself, so that the others
 /// stay as they are to the pixel.
-float dropAtWork(vec3 p, Orb o) {
+float dropAtWork(vec3 p, Orb o, bool isAlive) {
     float scale = 1.1;
     p /= scale;
-    float work = markField(p * scale, workOf(o)) / scale;
+    float work = markField(p * scale, workOf(o, isAlive)) / scale;
+    // The icon has its turn already.
+    if (isAlive) { p = unturned(o, p); }
     float a = isAtWork(o.from) ? work : dropOf(o.from, p, o);
     if (o.blend <= 0.0) { return a * scale; }
     float b = isAtWork(o.to) ? work : dropOf(o.to, p, o);
@@ -346,21 +433,44 @@ Orb iconLit(Orb o) {
     return o;
 }
 
+/// The drop as the voice and the fingers leave it.
+float living(vec3 p, Orb o, bool works, bool isAlive) {
+    if (!isAlive) { return works ? dropAtWork(p, o, false) : drop(p, o); }
+    return (works ? dropAtWork(p, o, true) : drop(unturned(o, p), o)) - o.skin - dot(o.slope, p.xy);
+}
+
 /// The same on the way from the icon, out of its two circles or out of its light.
-float arriving(vec3 p, Orb o, bool isOnWay, bool works) {
-    if (!isOnWay) { return (works ? dropAtWork(p, o) : drop(p, o)); }
+float arriving(vec3 p, Orb o, bool isOnWay, bool works, bool isAlive) {
+    if (!isOnWay) { return living(p, o, works, isAlive); }
     float a = markField(p, markAt(meeting(o), 0.0)), m = becoming(o);
     if (m <= 0.0) { return a; }
-    return mix(a, (works ? dropAtWork(p, o) : drop(p, o)), m) - 0.05 * m * (1.0 - m);
+    return mix(a, living(p, o, works, isAlive), m) - 0.05 * m * (1.0 - m);
+}
+
+/// What the metal mirrors once it's turned. All of that turns along, as if it were painted on:
+/// light and picture have a side each, with no seam between them.
+vec3 mirroredTurned(vec3 n, vec3 r, Orb o, Picture about) {
+    float far = smoothstep(0.0, 0.12, 1.0 - o.spin.w * o.spin.w);
+    vec3 m = unturned(o, n);
+    m = normalize(vec3(m.xy, mix(m.z, sqrt(m.z * m.z + 0.03) + 0.60, far)));
+    vec3 c = mirrored(reflect(vec3(0.0, 0.0, -1.0), m), o, about);
+    // Its edge stays where it is.
+    vec3 blue = lightOf(o.aboveBefore, o.aboveBefore.w, o.above, o.above.w, o.melt, BLUE_LIGHT);
+    vec3 green = lightOf(o.belowBefore, o.aboveBefore.w, o.below, o.above.w, o.melt, GREEN_LIGHT);
+    vec3 edge = mix(blue, green, smoothstep(0.25, -0.25, r.y)) * mix(1.0, 0.36, o.day);
+    return mix(c, edge, far * smoothstep(-0.35, -0.95, r.z) * mix(0.6, 0.85, o.day));
 }
 
 /// The drop as it is, or on its way. `around` is how much of its glow and shadow there is.
-vec4 dropSeen(Orb o, vec2 p, bool isOnWay, bool works, float around, float veil, Picture about) {
-    float z = 0.80, nearest = 10.0, at = 0.0;
-    for (int i = 0; i < 40; i++) {
-        float d = arriving(vec3(p, z), o, isOnWay, works);
+vec4 dropSeen(Orb o, vec2 p, bool isOnWay, bool works, bool isAlive, float around, float veil, Picture about, Life life) {
+    if (isAlive) { o = feeling(o, life, p); }
+    // Turned, it's as deep as it's wide.
+    float z = isAlive ? 0.98 : 0.80, deepest = isAlive ? -0.80 : -0.3, nearest = 10.0, at = 0.0;
+    for (int i = 0; i < 64; i++) {
+        if (!isAlive && i >= 40) { break; }
+        float d = arriving(vec3(p, z), o, isOnWay, works, isAlive);
         if (d < nearest) { nearest = d; at = z; }
-        if (d < 0.0015 || z < -0.3) { break; }
+        if (d < 0.0015 || z < deepest) { break; }
         z -= max(d * 0.72, 0.004);
     }
     float body = 1.0 - smoothstep(0.0, 1.6 * o.fine, nearest - 0.0015);
@@ -379,20 +489,21 @@ vec4 dropSeen(Orb o, vec2 p, bool isOnWay, bool works, float around, float veil,
 
     vec3 q = vec3(p, at);
     float e = 0.004;
-    float here = arriving(q, o, isOnWay, works);
+    float here = arriving(q, o, isOnWay, works, isAlive);
     vec3 n = normalize(vec3(
-        arriving(q + vec3(e, 0.0, 0.0), o, isOnWay, works) - here, arriving(q + vec3(0.0, e, 0.0), o, isOnWay, works) - here,
-        arriving(q + vec3(0.0, 0.0, e), o, isOnWay, works) - here));
-    if (works) { n = closing(n, p, workOf(o), o.fine); }
+        arriving(q + vec3(e, 0.0, 0.0), o, isOnWay, works, isAlive) - here,
+        arriving(q + vec3(0.0, e, 0.0), o, isOnWay, works, isAlive) - here,
+        arriving(q + vec3(0.0, 0.0, e), o, isOnWay, works, isAlive) - here));
+    if (works) { n = closing(n, p, workOf(o, isAlive), o.fine); }
     if (isOnWay) { n = normalize(mix(closing(n, p, markAt(meeting(o), 0.0), o.fine), n, becoming(o))); }
     vec3 r = reflect(vec3(0.0, 0.0, -1.0), n);
-    vec3 c = mirrored(r, o, about);
+    vec3 c = isAlive ? mirroredTurned(n, r, o, about) : mirrored(r, o, about);
 
     // Dull: it mirrors nothing, and only has a light side.
     float lit = 0.5 + 0.5 * dot(n, normalize(vec3(-0.35, 0.75, 0.55)));
     vec3 lead = mix(DULL_DEEP * mix(0.75, 0.95, o.day), DULL, lit * lit);
     c = mix(c, lead, dull);
-    if (works) { c = lensOver(c, o, p, workOf(o)); }
+    if (works) { c = lensOver(c, o, p, workOf(o, isAlive)); }
     if (isOnWay && o.opens < 0.5) {
         Mark m = markAt(meeting(o), 0.0);
         c = mix(lensOver(painted(p, m), iconLit(o), p, m), lensOver(c, o, p, m), metal);
@@ -400,6 +511,11 @@ vec4 dropSeen(Orb o, vec2 p, bool isOnWay, bool works, float around, float veil,
     float isMuted = (abs(o.from - 4.0) < 0.5 ? 1.0 - o.blend : 0.0) + (abs(o.to - 4.0) < 0.5 ? o.blend : 0.0);
     if (isOnWay) { isMuted *= becoming(o); }
     if (isMuted > 0.0) {
+        if (isAlive) {
+            // On both of its sides, and not around the edge.
+            p = unturned(o, q).xy;
+            isMuted *= smoothstep(0.15, 0.40, abs(unturned(o, n).z));
+        }
         float sign = microphone((p + vec2(0.0, 0.03)) / 0.72).x * 0.72;
         c = mix(c, vec3(1.0), isMuted * (1.0 - smoothstep(-o.fine, o.fine, sign)));
     }
@@ -427,19 +543,23 @@ vec4 lids(Orb o, vec2 p, float light, Picture about) {
 }
 
 /// `about` has two pictures side by side: what it was about before, and what it is now. Any
-/// will do if there's none.
-vec4 orb(Orb o, vec2 p, Picture about) {
+/// will do if there's none. So will any `life` if it isn't alive.
+vec4 orb(Orb o, vec2 p, Picture about, Life life) {
+    bool isAlive = o.alive > 0.5;
     bool works = isAtWork(o.from) || isAtWork(o.to);
     // Each by itself, so that what's left out costs nothing and changes no pixel.
     if (o.way >= 1.0) {
-        return works ? dropSeen(o, p, false, true, 1.0, 0.0, about) : dropSeen(o, p, false, false, 1.0, 0.0, about);
+        if (isAlive) { return dropSeen(o, p, false, works, true, 1.0, 0.0, about, life); }
+        return works ? dropSeen(o, p, false, true, false, 1.0, 0.0, about, life)
+            : dropSeen(o, p, false, false, false, 1.0, 0.0, about, life);
     }
-    if (o.opens < 0.5) { return dropSeen(o, p, true, works, 1.0, 0.0, about); }
+    if (o.opens < 0.5) { return dropSeen(o, p, true, works, isAlive, 1.0, 0.0, about, life); }
     // The light swells until it's the drop.
     float size = mix(0.336 * 0.52 / 0.60, 1.0, smoothstep(0.0, 0.62, o.way));
     Orb inner = o;
     inner.fine = o.fine / size;
     vec4 swelling = dropSeen(
-        inner, p / size, true, works, smoothstep(0.05, 0.60, o.way), 1.0 - smoothstep(0.12, 0.55, o.way), about);
+        inner, p / size, true, works, isAlive, smoothstep(0.05, 0.60, o.way), 1.0 - smoothstep(0.12, 0.55, o.way),
+        about, life);
     return over(swelling, lids(o, p, 0.60 * size, about));
 }

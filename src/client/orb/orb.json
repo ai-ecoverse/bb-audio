@@ -88,6 +88,34 @@
     "givesWay": 0.12,
     "calmFade": 0.25
   },
+  "play": {
+    "about": "One can play with it where it's alive, and it shows the voice it hears. Times in seconds, places in units of the picture: 1 from its middle to its edge.",
+    "voice": {
+      "about": "The voice's wave as heights of the skin: `steps` numbers from now back to `travel` ago, shown `delay` late so that it never stutters.",
+      "steps": 64,
+      "travel": 0.9,
+      "delay": 0.1,
+      "low": { "ring": 21, "height": 0.042 },
+      "high": { "ring": 7, "height": 0.011 }
+    },
+    "touch": {
+      "about": "`most` dents at once. Each swings `swing` times a second and loses `damping` of that. Its wave runs `speed` radians a second around the ball.",
+      "most": 4,
+      "reach": 0.78,
+      "depth": 0.17,
+      "swing": 3.2,
+      "damping": 0.24,
+      "wave": 0.045,
+      "speed": 4.2,
+      "fades": 0.5
+    },
+    "spin": {
+      "about": "It runs on for about `runsOn` after a flick, at `most` radians a second, and finds back within about `home`.",
+      "runsOn": 0.9,
+      "most": 14,
+      "home": 1.4
+    }
+  },
   "sizes": {
     "full": { "from": 96, "zoom": 1.0, "small": 0, "leavesOut": "nothing" },
     "medium": {
