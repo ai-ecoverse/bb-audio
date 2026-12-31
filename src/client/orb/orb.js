@@ -15,6 +15,12 @@ function prelude(spec) {
     "#define atan2 atan",
     "#define Picture sampler2D",
     "vec3 pictureAt(Picture picture, vec2 at) { return textureLod(picture, at, 0.0).rgb; }",
+    `#define VOICE_STEPS ${spec.play.voice.steps}`,
+    `#define TOUCHES ${spec.play.touch.most}`,
+    // GLSL can't hand an array on by reference, so the numbers are a uniform and `Life` is only a name.
+    "uniform vec4 lives[(VOICE_STEPS + TOUCHES * 6 + 3) / 4];",
+    "#define Life int",
+    "float lifeAt(Life life, int i) { return lives[i >> 2][i & 3]; }",
   ];
   for (const [name, state] of Object.entries(spec.states)) {
     lines.push(`#define LOOP_${name.toUpperCase()} ${float(Math.max(state.loop, 1))}`);
@@ -30,7 +36,7 @@ function prelude(spec) {
 const MAIN = `
 uniform vec4 what, how, early, late, above, below, aboveBefore, belowBefore;
 uniform vec2 way;
-uniform float side, melt;
+uniform float side, melt, alive;
 uniform sampler2D about;
 out vec4 color;
 void main() {
@@ -41,7 +47,8 @@ void main() {
   o.early = early; o.late = late;
   o.above = above; o.below = below; o.aboveBefore = aboveBefore; o.belowBefore = belowBefore; o.melt = melt;
   o.way = way.x; o.opens = way.y;
-  color = clamp(orb(o, (gl_FragCoord.xy / side * 2.0 - 1.0) / how.w, about), 0.0, 1.0);
+  o.alive = alive; o.spin = vec4(0.0, 0.0, 0.0, 1.0); o.skin = 0.0; o.slope = vec2(0.0);
+  color = clamp(orb(o, (gl_FragCoord.xy / side * 2.0 - 1.0) / how.w, about, 0), 0.0, 1.0);
 }`;
 
 function build(gl, spec, shader) {
@@ -65,13 +72,13 @@ void main() { gl_Position = vec4(vec2(gl_VertexID & 1, gl_VertexID >> 1) * 4.0 -
 /** Null without WebGL 2: show the still picture then. */
 export function mount(
   canvas,
-  { spec, shader, state = "connecting", subject = null, isHere = true, level = () => 0, isDay = () => false },
+  { spec, shader, state = "connecting", subject = null, isHere = true, level = () => 0, life = () => null, isDay = () => false },
 ) {
   const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: false, powerPreference: "low-power" });
   if (gl === null) return null;
   const program = build(gl, spec, shader);
   const at = Object.fromEntries(
-    ["what", "how", "early", "late", "side", "above", "below", "aboveBefore", "belowBefore", "melt", "way"].map(
+    ["what", "how", "early", "late", "side", "above", "below", "aboveBefore", "belowBefore", "melt", "way", "alive", "lives"].map(
       (name) => [name, gl.getUniformLocation(program, name)],
     ),
   );
@@ -110,7 +117,7 @@ export function mount(
 
   const colour = (name, value, last) => gl.uniform4f(at[name], ...(value ? [...value, last] : NONE));
 
-  const paint = (time, blend, heard, melt, step) => {
+  const paint = (time, blend, heard, melt, step, skin = null) => {
     gl.uniform4f(at.what, from, to, blend, 0);
     gl.uniform4f(at.how, time % 12, isDay() ? 1 : 0, size.small, size.zoom);
     gl.uniform4f(at.early, ...heard.slice(0, 4));
@@ -122,6 +129,8 @@ export function mount(
     colour("belowBefore", before?.below, before?.picture ? 1 : 0);
     gl.uniform1f(at.melt, melt);
     gl.uniform2f(at.way, step, spec.ways.opensInBrowser.index);
+    gl.uniform1f(at.alive, skin === null ? 0 : 1);
+    if (skin !== null) gl.uniform4fv(at.lives, skin);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
   };
 
@@ -168,6 +177,7 @@ export function mount(
     const past = Math.min(0.1, time - last);
     last = time;
     const heard = level();
+    const skin = life();
     shown += (heard - shown) * (1 - Math.exp(-past / (heard > shown ? spec.level.attack : spec.level.release)));
     if (time - kept >= spec.level.spacing) { kept = time; levels.pop(); levels.unshift(shown); }
     levels[0] = shown;
@@ -180,7 +190,9 @@ export function mount(
     }
     const melt = Math.min(1, (time - poured) / POURING);
     if (way !== goal) travel(past, goal > way ? times.there : times.back);
-    paint(time, x === 1 ? 0 : smooth(x), levels, smooth(melt), way);
+    // Only listening shows a voice. Without touches the others are the same picture, for less.
+    const hears = [from, to].includes(NAMES.indexOf("listening"));
+    paint(time, x === 1 ? 0 : smooth(x), levels, smooth(melt), way, hears ? skin : null);
     // The icon's sign costs nothing, and neither do muted and over once they have settled.
     const moves = way > 0 && (spec.states[NAMES[to]].loop > 0 || x < 1 || melt < 1);
     if (moves || way !== goal || next !== now) timer = requestAnimationFrame(draw);

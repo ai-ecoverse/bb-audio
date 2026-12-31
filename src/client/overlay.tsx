@@ -446,6 +446,7 @@ export function VoiceOverlay() {
                   state={orbState(talk.state, talk.speaking)}
                   subject={subject}
                   levels={() => voice.levels()}
+                  takeWave={() => voice.takeWave()}
                   onLeft={() => setHasOrb(false)}
                 />
               ) : (
