@@ -1,6 +1,6 @@
 {
   "name": "@ai-ecoverse/bb-plugin-audio",
-  "version": "0.6.0",
+  "version": "0.7.0",
   "description": "Talk to bb: a full-duplex voice assistant that shows, messages and archives threads while you speak.",
   "license": "MIT",
   "homepage": "https://github.com/ai-ecoverse/bb-audio#readme",
