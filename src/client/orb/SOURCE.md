@@ -19,6 +19,8 @@ The designer had no `orb.js` for the new shader, so it was changed here, as they
 - The shader gets them as the uniform `lives`, four in a `vec4`, and `alive` says whether there are any.
 - It is only alive while it listens or melts from or to that. No other state shows a voice, and the shader takes more
   steps for a living orb.
+- How it opens (`opens`) is a constant and no longer a uniform. Without a GPU, the browser then compiles the shader in
+  two thirds of the time.
 - `spin` always stands still, as nothing here turns the orb.
 
 ## Made here

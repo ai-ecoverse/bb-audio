@@ -21,6 +21,8 @@ function prelude(spec) {
     "uniform vec4 lives[(VOICE_STEPS + TOUCHES * 6 + 3) / 4];",
     "#define Life int",
     "float lifeAt(Life life, int i) { return lives[i >> 2][i & 3]; }",
+    // As a number and not a uniform, the compiler leaves out the way it never takes.
+    `#define OPENS ${float(spec.ways.opensInBrowser.index)}`,
   ];
   for (const [name, state] of Object.entries(spec.states)) {
     lines.push(`#define LOOP_${name.toUpperCase()} ${float(Math.max(state.loop, 1))}`);
@@ -35,8 +37,7 @@ function prelude(spec) {
 
 const MAIN = `
 uniform vec4 what, how, early, late, above, below, aboveBefore, belowBefore;
-uniform vec2 way;
-uniform float side, melt, alive;
+uniform float side, melt, way, alive;
 uniform sampler2D about;
 out vec4 color;
 void main() {
@@ -46,7 +47,7 @@ void main() {
   o.fine = 2.0 / side / how.w;
   o.early = early; o.late = late;
   o.above = above; o.below = below; o.aboveBefore = aboveBefore; o.belowBefore = belowBefore; o.melt = melt;
-  o.way = way.x; o.opens = way.y;
+  o.way = way; o.opens = OPENS;
   o.alive = alive; o.spin = vec4(0.0, 0.0, 0.0, 1.0); o.skin = 0.0; o.slope = vec2(0.0);
   color = clamp(orb(o, (gl_FragCoord.xy / side * 2.0 - 1.0) / how.w, about, 0), 0.0, 1.0);
 }`;
@@ -128,7 +129,7 @@ export function mount(
     colour("aboveBefore", before?.above, 1);
     colour("belowBefore", before?.below, before?.picture ? 1 : 0);
     gl.uniform1f(at.melt, melt);
-    gl.uniform2f(at.way, step, spec.ways.opensInBrowser.index);
+    gl.uniform1f(at.way, step);
     gl.uniform1f(at.alive, skin === null ? 0 : 1);
     if (skin !== null) gl.uniform4fv(at.lives, skin);
     gl.drawArrays(gl.TRIANGLES, 0, 3);
