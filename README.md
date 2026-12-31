@@ -13,7 +13,7 @@ Talk to [bb](https://getbb.app) the way you would talk to a colleague. bb-audio 
 
 When you open a thread by voice, it says in a sentence how that thread stands and what it needs from you. Other threads you name in a message or dictation become links.
 
-When a thread you messaged by voice finishes, the voice tells you what it wrote, in a sentence or two. Decision cards are read from the Decisions plugin when it is installed; otherwise the voice knows only which threads wait for an answer. A version of that plugin with an answer queue lets the voice go through everything that waits, one by one, and answer it for you. Each answer goes out after five seconds, and "undo" takes it back until then. In an app that says which device you talk on, it leaves out what can only be done on another one until you ask; on the iPhone, what is for the Apple Watch or the car counts too. It never takes a key or password by voice.
+When a thread you messaged by voice finishes, the voice tells you what it wrote, in a sentence or two. Decision cards are read from the Decisions plugin when it is installed; otherwise the voice knows only which threads wait for an answer. A version of that plugin with an answer queue lets the voice go through everything that waits, one by one, and answer it for you. Each answer goes out after five seconds, and "undo" takes it back until then. What you say about something you check off or hand back goes to its thread with it, below that thing as a quote, and so does what you say about it before or after. In an app that says which device you talk on, it leaves out what can only be done on another one until you ask; on the iPhone, what is for the Apple Watch or the car counts too. It never takes a key or password by voice.
 
 ## Install
 

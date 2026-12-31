@@ -13,9 +13,10 @@ import {
 import { decisionsFor, listDecisions } from "./decisions.ts";
 import { linkThreads, MARK_THREADS, messageInput } from "./mentions.ts";
 import type { GivenAnswer, Queue } from "./queue.ts";
-import { listQueue, queueTools } from "./queue-tools.ts";
+import { ABOUT, listQueue, queueTools, tellAbout } from "./queue-tools.ts";
 import { mostRelevant } from "./relevance.ts";
 import {
+  clip,
   excerpt,
   findProject,
   findThread,
@@ -73,9 +74,6 @@ const THREAD = {
   description:
     'The thread\'s title as the user said it, its id, or "current" for the thread on screen.',
 };
-
-const clip = (text: string, limit: number): string =>
-  text.length > limit ? `${text.slice(0, limit)}… (shortened)` : text;
 
 const statusOf = (thread: Thread): string => {
   if (thread.archivedAt !== null) return "archived";
@@ -277,8 +275,9 @@ export const voiceTools: Record<string, VoiceTool> = {
       },
     },
     required: ["thread", "message"],
-    run: (args, host) =>
-      withThread(args, host, async (thread) => {
+    run(args, host) {
+      if (host.queue !== null && args.about?.trim()) return tellAbout(args, host, host.queue);
+      return withThread(args, host, async (thread) => {
         const { parts, plain, note } = await linkThreads(
           host.sdk,
           args.message?.trim() ?? "",
@@ -297,7 +296,8 @@ export const voiceTools: Record<string, VoiceTool> = {
           label: `Told ${titleOf(thread)}: ${clip(plain, 140)}`,
           ok: true,
         };
-      }),
+      });
+    },
   },
   archive_thread: {
     description: "Archive a thread. It can be brought back with unarchive_thread.",
@@ -513,18 +513,22 @@ export const voiceTools: Record<string, VoiceTool> = {
 const toolsWith = (queue: Queue | null): Record<string, VoiceTool> =>
   queue === null ? voiceTools : { ...voiceTools, ...queueTools(queue) };
 
+/** What a tool takes in this talk, which for some depends on the Decisions plugin or the device. */
+function parametersOf(name: string, { properties, required }: VoiceTool, queue: Queue | null, device: Device | null) {
+  if (name === "list_decisions" && device !== null) return { properties: { ...properties, where: WHERE }, required };
+  if (name === "tell_thread" && queue !== null) {
+    return { properties: { ...properties, about: ABOUT }, required: ["message"] };
+  }
+  return { properties, required };
+}
+
 export const toolDefinitions = (queue: Queue | null, device: Device | null): Tool[] =>
   Object.entries(toolsWith(queue)).map(
-    ([name, { description, properties, required }]) =>
+    ([name, tool]) =>
       ({
         name,
-        description,
-        parameters: {
-          type: "object",
-          properties: name === "list_decisions" && device !== null ? { ...properties, where: WHERE } : properties,
-          required,
-          additionalProperties: false,
-        },
+        description: tool.description,
+        parameters: { type: "object", ...parametersOf(name, tool, queue, device), additionalProperties: false },
       }) as unknown as Tool,
   );
 
