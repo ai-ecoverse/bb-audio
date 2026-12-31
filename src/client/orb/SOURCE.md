@@ -1,19 +1,23 @@
 # Where the orb comes from
 
-These are the designer's. Don't edit them here: copy them again.
+One place for each file:
+
+- `orb.json` and `orb.shader` are shared: all surfaces draw with them, so their source is `apps/vision/Orb` in
+  trieloff/bb. Don't edit them here; copy them again from there (bb thread `thr_mrt2cch7jx` keeps that source).
+- `orb.js`, `orb.d.ts`, `orb-subject.js` and `orb-subject.d.ts` are used only by the browser, so bb-audio is their
+  source from now on. Edit them here. The designer (bb thread `thr_ju444guv8b`) has finished and has no newer version.
 
 | File | Copied | From |
 | --- | --- | --- |
-| `orb.json`, `orb.shader` | 2026-12-31 | `apps/vision/Orb` in trieloff/bb at `177669e2f`, where they also draw the orb in the apps (bb thread `thr_mrt2cch7jx`) |
-| `orb.js`, `orb.d.ts` | 2026-12-30, with the [local change](#local-change) below | the designer (bb thread `thr_ju444guv8b`) |
-| `orb-subject.js`, `orb-subject.d.ts` | 2026-12-30 | the same |
+| `orb.json`, `orb.shader` | 2026-12-31 | `apps/vision/Orb` in trieloff/bb at `177669e2f` |
+| `orb.js`, `orb.d.ts`, `orb-subject.js`, `orb-subject.d.ts` | 2026-12-30 | the designer; since 2026-12-31 owned here, with the [change for `life`](#change-for-life) below |
 
 New since the copy in v0.5.0: the shader can be alive. It then shows the voice it hears, gives way under a finger and
 can be spun. `play` in `orb.json` has the times and sizes of that.
 
-## Local change
+## Change for `life`
 
-The designer had no `orb.js` for the new shader, so it was changed here, as they proposed. It is to go back to them:
+The designer had no `orb.js` for the new shader, so it was changed here, and it stays here:
 
 - `mount` takes `life`: asked in each frame for the shader's 88 numbers, or null while nothing is alive.
 - The shader gets them as the uniform `lives`, four in a `vec4`, and `alive` says whether there are any.
