@@ -1,8 +1,12 @@
-import { expect, test, vi } from "vitest";
+import { afterEach, expect, test, vi } from "vitest";
 import { formatClock, formatCost, formatMinutes, spendAt } from "../src/client/spend.ts";
-import { dayOf, openSpending } from "../src/server/spending.ts";
+import { openSpending } from "../src/server/spending.ts";
+
+afterEach(() => void vi.useRealTimers());
 
 test("adds up days, months and providers", async () => {
+  // A Wednesday in the middle of a month, so that its week lies within the month.
+  vi.useFakeTimers({ toFake: ["Date"], now: new Date(2026, 10, 18, 12) });
   const rows = new Map<string, unknown>();
   const kv = {
     get: async (key: string) => structuredClone(rows.get(key)),
@@ -10,7 +14,7 @@ test("adds up days, months and providers", async () => {
   };
   rows.set("spending", {
     "2025-01-31": { openai: { seconds: 60, cost: 1 } },
-    [`${dayOf(new Date()).slice(0, 7)}-00`]: { meta: { seconds: 60, cost: 2 } },
+    "2026-11-02": { meta: { seconds: 60, cost: 2 } },
   });
   const changed = vi.fn();
   const spending = openSpending(kv as never, changed);
